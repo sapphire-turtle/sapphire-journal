@@ -200,7 +200,7 @@ impl ServerHandler for JournalTools {
             "Sapphire Journal is a Markdown-based journal/task manager. Use entry_list to \
              browse entries, entry_show to read one, entry_new to create, and entry_modify \
              to update metadata. To find entries by their content, use workspace_search \
-             (full-text, and semantic when the host's bridge embeds).\n\n{framework}"
+             (full-text, and semantic when the server embeds).\n\n{framework}"
         ))
     }
 }
@@ -266,7 +266,7 @@ mod tests {
         }
     }
 
-    /// The journal's eleven, the framework's read-only seven, and none of the
+    /// The journal's eleven, the framework's read-only six, and none of the
     /// framework's raw file writes.
     #[test]
     fn the_journal_serves_its_tools_and_the_frameworks_read_only_ones() {
@@ -290,6 +290,6 @@ mod tests {
                 || n == "workspace_delete_file"),
             "raw writes would bypass the journal's operations: {names:?}"
         );
-        assert_eq!(names.len(), 11 + 7, "{names:?}");
+        assert_eq!(names.len(), 11 + 6, "{names:?}");
     }
 }

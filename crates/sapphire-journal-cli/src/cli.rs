@@ -40,7 +40,7 @@ pub enum Command {
         action: commands::cache::CacheCommand,
     },
     /// Show current configuration (user-level and journal-level), or list,
-    /// get, set and unset the server's and the bridge's settings by key
+    /// get, set and unset the server's settings by key
     Config {
         #[command(subcommand)]
         action: commands::config::ConfigCommand,

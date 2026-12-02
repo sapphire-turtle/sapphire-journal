@@ -7,9 +7,8 @@
 # from the per-journal `.sapphire-journal/config.toml` so that the same journal
 # can be shared across machines.
 #
-# Embedding (semantic search) is not configured here: the host's
-# `sapphire-bridge` runs one model for every app. See
-# `sapphire-bridge embedding show`. A `[cache.retrieve]` section left over
+# Embedding (semantic search) is not configured here: it is the app server's
+# `embed.*` settings. See `sapphire-journal config list`. A `[cache.retrieve]` section left over
 # from an older version is ignored.
 
 # ── Periodic re-scan ─────────────────────────────────────────────────────────

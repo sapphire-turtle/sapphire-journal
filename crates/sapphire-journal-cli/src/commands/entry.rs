@@ -253,7 +253,7 @@ pub enum EntryCommand {
     ///
     /// Asks the running server, which indexes the journal it serves: without
     /// --semantic, the trigram full-text index (substring / CJK friendly); with
-    /// --semantic, the vectors the host's sapphire-bridge embeds. Without an
+    /// --semantic, the vectors the server embeds. Without an
     /// embedding model, semantic search falls back to full text.
     Search {
         /// Search query text

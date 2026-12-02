@@ -96,9 +96,7 @@ Download the installer for your platform from the [latest release](https://githu
 `sapphire-journal-desktop_<version>_x64-setup.exe` (Windows), `sapphire-journal-desktop_<version>_aarch64.dmg` (macOS) or
 `sapphire-journal-desktop_<version>_x86_64.AppImage` (Linux). It puts `sapphire-journal` on your `PATH` and keeps itself up to
 date; its first start asks to keep the app server running in the background, for the MCP
-server and HTTP clients while the window is closed. Sync goes through Sapphire Bridge,
-which has an installer of its own on
-[sapphire-framework's latest release](https://github.com/sapphire-turtle/sapphire-framework/releases/latest) (`sapphire-bridge-desktop-*`).
+server and HTTP clients while the window is closed.
 
 ### Headless: install script
 
@@ -114,9 +112,7 @@ curl -fsSL https://raw.githubusercontent.com/sapphire-turtle/sapphire-journal/ma
 
 This installs `sapphire-journal` into `~/.local/bin`, after checking the download against its
 SHA-256 and, when [minisign](https://jedisct1.github.io/minisign/) is on `PATH`, its signature.
-It does not install `sapphire-bridge`, which the app syncs through: on a host that syncs,
-install it with [sapphire-framework's script](https://github.com/sapphire-turtle/sapphire-framework/tree/main/install) as well. The options are the same as
-that script's.
+The options are those of [sapphire-framework's script](https://github.com/sapphire-turtle/sapphire-framework/tree/main/install).
 
 ### Headless: cargo-binstall or cargo
 
@@ -139,9 +135,9 @@ Use `sapphire-journal workspace init <dir>` to make one of an existing directory
 
 `sapphire-journal` is one binary: the journal's own commands (`entry`, `cache`, …)
 sit beside [sapphire-framework](https://github.com/sapphire-turtle/sapphire-framework)'s
-(`serve`, `status`, `service`, `workspace`, `mcp`, …). As `serve`, it is the
+(`serve`, `status`, `service`, `workspace`, `device`, `mcp`, …). As `serve`, it is the
 app server: the one process that reads and writes the journal. It serves one journal,
-indexes it for search, syncs it through the host's `sapphire-bridge`, and answers MCP.
+indexes it for search, syncs it with the journal's other devices, and answers MCP.
 Every other command — and the desktop app's window — is a client of it over IPC, working on the
 journal it serves (`sapphire-journal workspace init|select <dir>` chooses it).
 
@@ -155,8 +151,8 @@ sapphire-journal entry new --title "Hello"
 AI agents connect with `sapphire-journal mcp` (stdio), or over HTTP at
 `http://127.0.0.1:3172/mcp` once `sapphire-journal config set http.mcp.enabled=true --restart`
 turns it on (`[http.mcp] enabled = true` in the server's `config.toml`).
-Semantic search uses the embedding model the host's `sapphire-bridge` runs
-(`sapphire-bridge embedding show`); without one, search is full-text.
+Semantic search uses the embedding model the server's `embed.*` settings name
+(`sapphire-journal config list`); without one, search is full-text.
 
 ## Project structure
 

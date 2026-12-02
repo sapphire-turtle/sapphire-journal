@@ -43,7 +43,7 @@ name = "sapphire-journal-mcp"
 
 # The server's own API carries its own version: its major is the handshake's
 # `app_api` (`API_VERSION`), so it is released only when the API breaks — like
-# sapphire-framework-bridge-api and -server-api.
+# sapphire-framework-server-api.
 [[package]]
 name = "sapphire-journal-api"
 

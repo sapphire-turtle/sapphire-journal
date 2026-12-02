@@ -22,8 +22,8 @@ fn default_sync_interval_minutes() -> Option<u32> {
 /// is intentionally separate from the per-journal `.sapphire-journal/config.toml`
 /// so that the same journal can be shared across machines.
 ///
-/// Embedding is not configured here: the host's `sapphire-bridge` embeds for
-/// every app (`sapphire-bridge embedding …`). A `[cache.retrieve]` section left
+/// Embedding is not configured here: it is the app server's `embed.*` settings
+/// (`sapphire-journal config …`). A `[cache.retrieve]` section left
 /// over from an older version is kept as it is and ignored.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UserConfig {
