@@ -93,10 +93,7 @@ event:
 Windows は `sapphire-journal-desktop_<version>_x64-setup.exe`、macOS は `sapphire-journal-desktop_<version>_aarch64.dmg`、
 Linux は `sapphire-journal-desktop_<version>_x86_64.AppImage` です。PATH に `sapphire-journal` を置き、自分で最新版に更新します。
 初回の起動時に、ウィンドウを閉じている間も MCP サーバーや HTTP のクライアントが使えるよう、
-アプリサーバーをバックグラウンドで動かし続けるかを尋ねます。同期は Sapphire Bridge を通るので、
-[sapphire-framework の最新のリリース](https://github.com/sapphire-turtle/sapphire-framework/releases/latest)にある Sapphire Bridge のインストーラー
-（`sapphire-bridge-desktop-*`）も入れてください。
-
+アプリサーバーをバックグラウンドで動かし続けるかを尋ねます。
 ### ヘッドレス版：インストールスクリプト
 
 ```sh
@@ -111,8 +108,7 @@ curl -fsSL https://raw.githubusercontent.com/sapphire-turtle/sapphire-journal/ma
 
 `sapphire-journal` を `~/.local/bin` にインストールします。ダウンロードしたファイルは、SHA-256 と、
 [minisign](https://jedisct1.github.io/minisign/) が `PATH` にあれば署名も確認してから入れます。
-同期に使う `sapphire-bridge` は入らないので、同期するホストでは [sapphire-framework のスクリプト](https://github.com/sapphire-turtle/sapphire-framework/tree/main/install/README.ja.md)で
-あわせて入れてください。オプションはそちらと同じです。
+オプションは [sapphire-framework のスクリプト](https://github.com/sapphire-turtle/sapphire-framework/tree/main/install/README.ja.md) と同じです。
 
 ### ヘッドレス版：cargo-binstall か cargo
 
@@ -130,7 +126,7 @@ cargo install sapphire-journal-headless
 
 **ジャーナル**とは、`.sapphire-journal/`ディレクトリを含むディレクトリツリーのことです。既存のディレクトリを`sapphire-journal workspace init <dir>`でジャーナルにします。
 
-`sapphire-journal`は単一のバイナリです。ジャーナル独自のコマンド（`entry`、`cache`など）と、[sapphire-framework](https://github.com/sapphire-turtle/sapphire-framework)のコマンド（`serve`、`status`、`service`、`workspace`、`mcp`など）が並んでいます。引数なし（または`serve`）で起動するとアプリサーバーになります。ジャーナルを読み書きするのはこのサーバーだけで、ジャーナルを1つ提供して検索用に索引し、ホストの`sapphire-bridge`を通じて同期し、MCPに応答します。それ以外のコマンドとデスクトップアプリはすべてIPC経由のクライアントで、サーバーが提供しているジャーナルに対して働きます（`sapphire-journal workspace init|select <dir>`で選びます）。
+`sapphire-journal`は単一のバイナリです。ジャーナル独自のコマンド（`entry`、`cache`など）と、[sapphire-framework](https://github.com/sapphire-turtle/sapphire-framework)のコマンド（`serve`、`status`、`service`、`workspace`、`device`、`mcp`など）が並んでいます。引数なし（または`serve`）で起動するとアプリサーバーになります。ジャーナルを読み書きするのはこのサーバーだけで、ジャーナルを1つ提供して検索用に索引し、ジャーナルのほかのデバイスと同期し、MCPに応答します。それ以外のコマンドとデスクトップアプリはすべてIPC経由のクライアントで、サーバーが提供しているジャーナルに対して働きます（`sapphire-journal workspace init|select <dir>`で選びます）。
 
 ```sh
 sapphire-journal service install        # またはターミナルで `sapphire-journal serve`
@@ -139,7 +135,7 @@ sapphire-journal workspace init ~/journal
 sapphire-journal entry new --title "Hello"
 ```
 
-AIエージェントは`sapphire-journal mcp`（stdio）で接続します。`sapphire-journal config set http.mcp.enabled=true --restart`で有効にすれば（サーバーの`config.toml`の`[http.mcp] enabled = true`）、HTTPの`http://127.0.0.1:3172/mcp`でも接続できます。意味検索にはホストの`sapphire-bridge`が動かす埋め込みモデルを使います（`sapphire-bridge embedding show`）。モデルがなければ全文検索になります。
+AIエージェントは`sapphire-journal mcp`（stdio）で接続します。`sapphire-journal config set http.mcp.enabled=true --restart`で有効にすれば（サーバーの`config.toml`の`[http.mcp] enabled = true`）、HTTPの`http://127.0.0.1:3172/mcp`でも接続できます。意味検索には、サーバーの`embed.*`設定が指す埋め込みモデルを使います（`sapphire-journal config list`）。モデルがなければ全文検索になります。
 
 ## プロジェクト構成
 

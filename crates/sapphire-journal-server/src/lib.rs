@@ -4,12 +4,13 @@
 //! there is no separate server command to tell from the client's.
 //!
 //! The framework's [`AppServer`] owns the IPC socket, the current workspace
-//! (`workspace init|select|show|move|remove|map`), its search index, signals
+//! (`workspace init|select|join|show|move|remove`), its search index, signals
 //! and the log file. This module adds what is the journal's own:
 //!
-//! - **sync**, through the host's `sapphire-bridge`. A bridge that is not
-//!   running is not fatal: the server serves its workspace without sync and
-//!   picks the bridge up once it starts, or again after it restarts.
+//! - **sync**, over the app's own endpoint: the server is this device's sync
+//!   node for its workspace, with the workspace's other devices.
+//! - **embedding**, with the model the `embed.*` settings name, for semantic
+//!   search. Without one the journal searches its full text.
 //! - **the journal's methods** (`sapphire-journal.*`), which its MCP tools
 //!   call: the framework serves those tools on stdio (`sapphire-journal mcp`)
 //!   and, when `[http.mcp] enabled` in `config.toml` turns it on, at `/mcp`
@@ -21,7 +22,7 @@
 //!   framework re-indexes after a sync session, or when asked
 //!   (`workspace.reindex`); a write through the journal's methods, or one
 //!   found by the re-scan, asks for an incremental re-index, so
-//!   `workspace_search` finds it with sync off or no bridge at all.
+//!   `workspace_search` finds it with sync off.
 
 use std::io;
 use std::net::SocketAddr;
@@ -30,11 +31,9 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use sapphire_framework::backend::WorkspaceBackend as _;
-use sapphire_framework::ipc::ManagedBy;
 use sapphire_framework::server::{
-    AppFiles, AppServer, AppSettings, BridgeConnector, FieldError, HttpConfig, ReleaseSource,
-    SERVER_CONFIG_FILE, ServerConfig, SettingDef, Settings, Staged, StatusRow, SyncRuntime,
-    WorkspaceHost, serve_restarting,
+    AppFiles, AppServer, AppSettings, FieldError, HttpConfig, ReleaseSource, SERVER_CONFIG_FILE,
+    ServerConfig, SettingDef, Settings, Staged, StatusRow, WorkspaceHost, serve_restarting,
 };
 use sapphire_journal_core::{JOURNAL_CTX, JournalState, user_config::UserConfig};
 use serde::Deserialize as _;
@@ -77,9 +76,7 @@ impl Edition {
 ///
 /// `service` and `update` read only the service spec and the release source
 /// from it; the other verbs talk to a *running* server over IPC themselves.
-/// `mcp` serves the journal's tools on stdio, dialling that server. Opening a
-/// bridge here would make `mcp` on a host without one fail with a bridge
-/// error instead of the framework's "no server is running".
+/// `mcp` serves the journal's tools on stdio, dialling that server.
 pub fn build_oneshot(edition: Edition) -> AppServer {
     base().releases(edition.releases())
 }
@@ -94,7 +91,7 @@ fn base() -> AppServer {
 /// The journal's server, without sync: the framework's server with the
 /// journal's methods, its MCP tools, and its HTTP port.
 ///
-/// [`run`] adds the release source, the bridge and the re-scan; a test runs
+/// [`run`] adds the release source, sync, embedding and the re-scan; a test runs
 /// this as it is, so it never looks for a newer release.
 pub fn build() -> (AppServer, Arc<CurrentJournal>) {
     let server = base().http_listen(default_http_addr());
@@ -287,8 +284,6 @@ pub fn spawn_rescan(
 /// Run the server as `edition` until SIGTERM or SIGINT, in place again on
 /// `server.restart`.
 pub async fn run(edition: Edition) -> anyhow::Result<()> {
-    // Resolved once, up front: a server's `build` cannot fail.
-    let exe = std::env::current_exe()?;
     // The re-scan outlives the rounds: each round's server points it at its
     // journal. Weak, so a stopped server's workspace is not held open.
     let current = Arc::new(Mutex::new(Weak::new()));
@@ -296,7 +291,7 @@ pub async fn run(edition: Edition) -> anyhow::Result<()> {
         .sync_interval()
         .map(|interval| spawn_rescan(Arc::clone(&current), interval));
     let result = serve_restarting(&JOURNAL_CTX, JournalOwner, |settings: &Settings| {
-        build_serving(settings, &exe, edition, &current)
+        build_serving(settings, edition, &current)
     })
     .await;
     if let Some(rescan) = rescan {
@@ -309,7 +304,6 @@ pub async fn run(edition: Edition) -> anyhow::Result<()> {
 /// the status row, as `settings` say.
 fn build_serving(
     settings: &Settings,
-    exe: &std::path::Path,
     edition: Edition,
     current: &Mutex<Weak<CurrentJournal>>,
 ) -> AppServer {
@@ -320,19 +314,14 @@ fn build_serving(
         ServerConfig::default()
     });
 
-    // Sync through the host's bridge. The framework connects, and connects
-    // again whenever the bridge restarts; a bridge that is not running yet
-    // stops nothing but sync. Any other failure — a bridge of another
-    // version, say — stops the start, in `run`.
+    // Sync over this app's own endpoint, bound when the server starts serving,
+    // and embed with the model the settings name.
     let (server, journal) = build();
     *current.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&journal);
-    let runtime = SyncRuntime::connecting(
-        &JOURNAL_CTX,
-        BridgeConnector::standard(JOURNAL_CTX.app_name, VERSION),
-        exe.to_path_buf(),
-        ManagedBy::Service,
-    );
-    let server = server.releases(edition.releases()).sync(Arc::new(runtime));
+    let server = server
+        .releases(edition.releases())
+        .p2p()
+        .embed_factory(sapphire_framework::embed::factory::factory());
 
     let mcp_row = if config.http.mcp.enabled {
         let http_addr = config.http.listen.unwrap_or_else(default_http_addr);

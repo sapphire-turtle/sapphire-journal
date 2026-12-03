@@ -7,8 +7,7 @@
 //! it when done.
 //!
 //! Full-text and semantic search are not part of this state: the framework's
-//! app server indexes the workspace, and embeds it through the host's
-//! `sapphire-bridge`.
+//! app server indexes the workspace, and embeds it.
 
 use crate::{cache, error::Result, journal::Journal};
 

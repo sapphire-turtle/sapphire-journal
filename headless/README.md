@@ -20,8 +20,7 @@ curl -fsSL https://raw.githubusercontent.com/sapphire-turtle/sapphire-journal/ma
 ```
 
 This installs `sapphire-journal` into `~/.local/bin`, after checking the download's SHA-256
-and signature. `sapphire-bridge`, which it syncs through, is installed with
-[sapphire-framework's script](https://github.com/sapphire-turtle/sapphire-framework/tree/main/install).
+and signature.
 
 ### From crates.io
 
@@ -206,8 +205,8 @@ sapphire-journal entry search --semantic <query>   # vector similarity
 ```
 
 Search asks the running server, which indexes the journal it serves. Semantic search
-uses the embedding model of the host's `sapphire-bridge` (`sapphire-bridge embedding show`
-to see or change it); without one it falls back to full text.
+uses the embedding model the server's `embed.*` settings name (`sapphire-journal config
+list` to see them, `config set` to change them); without one it falls back to full text.
 
 ### Cache commands
 
@@ -220,10 +219,11 @@ sapphire-journal cache clean      # remove cache files of older versions
 
 ### Framework commands
 
-`serve`, `status`, `service`, `update`, `workspace`, `api-key` and `mcp` come from
+`serve`, `status`, `service`, `update`, `workspace`, `device`, `api-key`, `config` and
+`mcp` come from
 [sapphire-framework](https://github.com/sapphire-turtle/sapphire-framework);
-see `sapphire-journal <command> --help`. The workgroup, its devices and the embedding
-model are managed with `sapphire-bridge workgroup|device|embedding`.
+see `sapphire-journal <command> --help`. Another device joins the journal with
+`sapphire-journal workspace join <ticket>` and a ticket from `device invite`.
 
 ### DATETIME format
 
@@ -289,8 +289,8 @@ app server, so it must be running (`sapphire-journal serve`, or the OS service).
 | `cache_rebuild` | Drop and rebuild the entry cache from scratch |
 
 Beside them, the framework's read-only tools: `status`, `workspace_show`,
-`workspace_search` (the journal's search: full-text, and semantic when the host's bridge
-embeds), `workspace_read_file`, `workspace_list_dir`, `workgroup_show` and `device_list`.
+`workspace_search` (the journal's search: full-text, and semantic when the server
+embeds), `workspace_read_file`, `workspace_list_dir` and `device_list`.
 
 ### `entry_list` parameters
 
