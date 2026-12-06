@@ -4,6 +4,12 @@ All notable changes to `sapphire-journal` and `sapphire-journal-core` are docume
 
 ## [Unreleased]
 
+## [0.19.0](https://github.com/sapphire-turtle/sapphire-journal/compare/v0.18.1...v0.19.0) - 2026-12-06
+
+### Added
+
+- [**breaking**] sync and embed without the Sapphire Bridge
+
 ## [0.18.1](https://github.com/sapphire-turtle/sapphire-journal/compare/v0.18.0...v0.18.1) - 2026-11-21
 
 ### Other

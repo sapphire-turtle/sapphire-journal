@@ -2,7 +2,7 @@
 name = "sapphire-journal-server"
 edition.workspace = true
 # Released together with the editions that run it (release-plz.toml).
-version = "0.18.1"
+version = "0.19.0"
 description = "sapphire-journal's app server: the one process that reads and writes the journal, with its sync and MCP methods"
 license.workspace = true
 repository.workspace = true
@@ -14,9 +14,9 @@ default = ["redb-store"]
 redb-store = ["sapphire-framework/redb-store"]
 
 [dependencies]
-sapphire-journal-core = { path = "../sapphire-journal-core", version = "0.17.1" }
-sapphire-journal-api  = { path = "../sapphire-journal-api", version = "6.0.0" }
-sapphire-journal-mcp  = { path = "../sapphire-journal-mcp", version = "0.6.1" }
+sapphire-journal-core = { path = "../sapphire-journal-core", version = "0.18.0" }
+sapphire-journal-api  = { path = "../sapphire-journal-api", version = "7.0.0" }
+sapphire-journal-mcp  = { path = "../sapphire-journal-mcp", version = "0.7.0" }
 # `p2p`: the server syncs over its own endpoint. `embed`: it embeds the journal for
 # `entry search --semantic` and `workspace_search`, with the model `embed.*` names.
 sapphire-framework = { workspace = true, features = ["server", "p2p", "embed", "ipc", "mcp"] }
