@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [7.0.0](https://github.com/sapphire-turtle/sapphire-journal/compare/sapphire-journal-api-v6.0.0...sapphire-journal-api-v7.0.0) - 2026-12-06
+
+### Added
+
+- [**breaking**] sync and embed without the Sapphire Bridge
+
 ## [6.0.0](https://github.com/sapphire-turtle/sapphire-journal/compare/sapphire-journal-api-v5.0.0...sapphire-journal-api-v6.0.0) - 2026-11-20
 
 ### Breaking
