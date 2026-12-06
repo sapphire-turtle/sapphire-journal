@@ -2,7 +2,7 @@
 
 Cross-platform desktop GUI for [sapphire-journal](https://github.com/sapphire-turtle/sapphire-journal) — a Markdown-based task and note manager. Built with [egui](https://github.com/emilk/egui) / eframe.
 
-The desktop app is the primary human-facing UI: the entries as a list (or tree) or a kanban of tasks, filtered by a period picked on a calendar, with an editing pane docked at the right or floating over the view. Its binary is also the CLI: run bare it opens the window, and with a subcommand (`serve`, `mcp`, `entry`, `status`, …) it does what `sapphire-journal` does. The window is a client of the `sapphire-journal` server, which it reaches over IPC and never starts itself: the views on the rail (List, Kanban) show the journal the server serves, and Settings at the rail's foot chooses that journal — open a folder, create one, or bring one from the workgroup — and manages sync. Run the server with `sapphire-journal service install` (or `sapphire-journal serve`).
+The desktop app is the primary human-facing UI: the entries as a list (or tree) or a kanban of tasks, filtered by a period picked on a calendar, with an editing pane docked at the right or floating over the view. Its binary is also the CLI: run bare it opens the window, and with a subcommand (`serve`, `mcp`, `entry`, `status`, …) it does what `sapphire-journal` does. The window is a client of the `sapphire-journal` server, which it reaches over IPC and never starts itself: the views on the rail (List, Kanban) show the journal the server serves, and Settings at the rail's foot chooses that journal — open a folder, create one, or join one another device syncs — and manages its devices. Run the server with `sapphire-journal service install` (or `sapphire-journal serve`).
 
 ## Installation
 

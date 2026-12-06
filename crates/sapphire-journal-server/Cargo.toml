@@ -17,7 +17,9 @@ redb-store = ["sapphire-framework/redb-store"]
 sapphire-journal-core = { path = "../sapphire-journal-core", version = "0.17.1" }
 sapphire-journal-api  = { path = "../sapphire-journal-api", version = "6.0.0" }
 sapphire-journal-mcp  = { path = "../sapphire-journal-mcp", version = "0.6.1" }
-sapphire-framework = { workspace = true, features = ["server", "ipc", "mcp"] }
+# `p2p`: the server syncs over its own endpoint. `embed`: it embeds the journal for
+# `entry search --semantic` and `workspace_search`, with the model `embed.*` names.
+sapphire-framework = { workspace = true, features = ["server", "p2p", "embed", "ipc", "mcp"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "time"] }
 serde.workspace = true
 anyhow.workspace = true

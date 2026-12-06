@@ -16,7 +16,7 @@ pub enum ConfigCommand {
     /// journal the server serves.
     Show,
     /// The framework's `list`, `get`, `set` and `unset`: the server's
-    /// settings and the bridge's, by key.
+    /// settings, by key.
     #[command(flatten)]
     Settings(AppConfigCommand),
 }

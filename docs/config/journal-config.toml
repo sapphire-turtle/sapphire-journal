@@ -4,7 +4,8 @@
 #
 # This file is committed to the journal repo and shared across all machines
 # that open the journal. Keep host-specific settings (sync cadence) in the
-# user-level config instead; embedding is the host sapphire-bridge's.
+# user-level config instead; embedding is the app server's
+# `embed.*` settings.
 
 [journal]
 # How to handle two entries with the same title during cache sync.

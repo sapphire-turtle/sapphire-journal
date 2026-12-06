@@ -49,12 +49,8 @@ fn the_framework_verbs_sit_at_the_top_level() {
 
 #[test]
 fn the_bridge_verbs_are_gone() {
-    // sapphire-framework 0.24 moved them to `sapphire-bridge`.
-    for args in [
-        &["workgroup", "list"][..],
-        &["device", "list"],
-        &["embedding", "show"],
-    ] {
+    // Workgroups went with the bridge (#442); embedding is `config`'s.
+    for args in [&["workgroup", "list"][..], &["embedding", "show"]] {
         assert!(
             Cli::try_parse_from(std::iter::once("sapphire-journal").chain(args.iter().copied()))
                 .is_err(),
@@ -121,10 +117,7 @@ fn the_journal_follows_the_server_not_a_directory() {
 #[test]
 fn the_old_embedding_cache_command_is_gone() {
     let parsed = Cli::try_parse_from(["sapphire-journal", "cache", "embed"]);
-    assert!(
-        parsed.is_err(),
-        "`cache embed` moved to the bridge (`embedding`)"
-    );
+    assert!(parsed.is_err(), "`cache embed` is gone: the server embeds");
 }
 
 fn modify_fields(args: &[&str]) -> sapphire_journal_cli::commands::entry::EntryFields {
