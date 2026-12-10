@@ -905,6 +905,56 @@ mod tests {
         assert!(msg.starts_with("created: "), "{msg}");
     }
 
+    /// The date fields survive the MCP trip in both shapes: a bare date
+    /// stays all-day, a moment keeps its time. Both `entry_new` and
+    /// `entry_modify` parse them through the same helper, so one create and
+    /// one modify cover the path.
+    #[test]
+    fn entry_new_and_modify_keep_date_and_datetime_shapes() {
+        let (_dir, methods) = test_methods();
+
+        let msg = methods
+            .entry_new(EntryNewParams {
+                task_due: Some("2026-11-20".into()),
+                event_start: Some("2026-11-20T09:00+09:00".into()),
+                ..new_params("date shapes")
+            })
+            .expect("entry_new with date fields failed");
+        let path = path_from_created_message(&msg);
+
+        let entry = methods
+            .entry_show(EntryShowParams {
+                entry: EntryRef::Path(path.clone()),
+            })
+            .expect("entry_show failed");
+        assert!(
+            entry.contains("due 2026-11-20"),
+            "a bare date stays bare: {entry}"
+        );
+        assert!(
+            entry.contains("2026-11-20T09:00"),
+            "a moment keeps its time: {entry}"
+        );
+
+        let modified = methods
+            .entry_modify(EntryModifyParams {
+                entry: EntryRef::Path(path.clone()),
+                task_due: Some("  2026-11-21  ".into()),
+                ..EntryModifyParams::of(EntryRef::Path(path.clone()))
+            })
+            .expect("entry_modify with a due failed");
+        assert!(modified.starts_with("updated"), "{modified}");
+        let entry = methods
+            .entry_show(EntryShowParams {
+                entry: EntryRef::Path(path.clone()),
+            })
+            .expect("entry_show failed");
+        assert!(
+            entry.contains("2026-11-21"),
+            "surrounding whitespace trimmed: {entry}"
+        );
+    }
+
     #[test]
     fn entry_new_notifies_the_created_path_once() {
         let (_dir, methods) = test_methods();

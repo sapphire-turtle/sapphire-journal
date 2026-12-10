@@ -184,9 +184,64 @@ mod tests {
         }
     }
 
+    /// The round trip keeps the *variant*: a date comes back all day, a
+    /// moment with its offset — not one silently becoming the other.
+    #[test]
+    fn serde_round_trip_keeps_the_variant() {
+        let date: DateOrTime = serde_json::from_str("\"2026-11-08\"").unwrap();
+        assert!(matches!(date, DateOrTime::Date(_)));
+        assert_eq!(
+            serde_json::to_string(&date).unwrap(),
+            "\"2026-11-08\"",
+            "a date serializes bare"
+        );
+
+        let moment: DateOrTime = serde_json::from_str("\"2026-11-08T10:00+09:00\"").unwrap();
+        assert!(!moment.is_date());
+        assert_eq!(
+            serde_json::to_string(&moment).unwrap(),
+            "\"2026-11-08T10:00+09:00\"",
+            "a moment keeps its offset"
+        );
+    }
+
+    /// Surrounding whitespace is not part of the value: the CLI hands over
+    /// whatever the shell left in the argument.
+    #[test]
+    fn from_str_trims_surrounding_whitespace() {
+        assert_eq!(
+            "  2026-11-08 ".parse::<DateOrTime>().unwrap(),
+            DateOrTime::Date(d("2026-11-08"))
+        );
+        assert_eq!(
+            "\t2026-11-08T10:00+09:00\n".parse::<DateOrTime>().unwrap(),
+            "2026-11-08T10:00+09:00".parse::<DateOrTime>().unwrap()
+        );
+    }
+
     #[test]
     fn rejects_garbage() {
         let err = "11/08".parse::<DateOrTime>().unwrap_err();
         assert!(err.contains("YYYY-MM-DD"), "{err}");
+    }
+
+    /// The hand-written schema is what the MCP clients read; keep it honest.
+    #[test]
+    fn json_schema_describes_a_date_or_moment_string() {
+        let schema = DateOrTime::json_schema(&mut SchemaGenerator::default());
+        assert_eq!(
+            <DateOrTime as JsonSchema>::schema_name().as_ref(),
+            "DateOrTime"
+        );
+        assert_eq!(
+            schema.get("type").and_then(|t| t.as_str()).expect("a type"),
+            "string"
+        );
+        let description = schema
+            .get("description")
+            .and_then(|d| d.as_str())
+            .expect("a description");
+        assert!(description.contains("YYYY-MM-DD"), "{description}");
+        assert!(description.contains("YYYY-MM-DDTHH:MM"), "{description}");
     }
 }

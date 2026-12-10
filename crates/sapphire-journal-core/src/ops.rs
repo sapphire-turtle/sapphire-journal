@@ -1248,31 +1248,57 @@ mod tests {
         }
     }
 
+    /// A date-only due stays a date on disk — bare, no time — and a moment
+    /// due stays a moment. The YAML writer may quote the value; either way
+    /// a date gains no time and a moment keeps its time.
+    ///
+    /// Each case gets its own journal, so a `JournalState`'s handle into the
+    /// app context is never left pointing at a dropped tempdir. The context
+    /// itself is process-global; the scratch cache dir is only ever swapped
+    /// for the duration of a create.
     #[test]
-    fn create_keeps_date_only_due() {
-        let tmp = tempfile::tempdir().unwrap();
-        // The cache lives under the app context; point it at a scratch directory.
-        let cache = tempfile::tempdir().unwrap();
-        crate::JOURNAL_CTX.set_cache_dir(cache.path().to_path_buf());
-        let journal = crate::journal::Journal::init(tmp.path()).unwrap();
-        let state = JournalState::open(journal).unwrap();
-        let path = create_entry(
-            &state,
-            EntryFields {
-                title: Some("due date".into()),
-                task_due: Some(DateOrTime::Date(day(20))),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        let text = std::fs::read_to_string(path).unwrap();
-        // The YAML writer may quote the value (`"2026-11-20"`); either way it is
-        // the bare date, with no time.
-        let due = text
-            .lines()
-            .find_map(|l| l.trim().strip_prefix("due:"))
-            .unwrap_or_else(|| panic!("no due line in {text}"));
-        assert_eq!(due.trim().trim_matches('"'), "2026-11-20", "{text}");
+    fn create_keeps_date_and_datetime_shapes() {
+        fn create_with_due(title: &str, due: DateOrTime) -> String {
+            let tmp = tempfile::tempdir().unwrap();
+            // The cache lives under the app context; point it at a scratch
+            // directory for the duration of the create.
+            let cache = tempfile::tempdir().unwrap();
+            crate::JOURNAL_CTX.set_cache_dir(cache.path().to_path_buf());
+            let journal = crate::journal::Journal::init(tmp.path()).unwrap();
+            let state = JournalState::open(journal).unwrap();
+            let path = create_entry(
+                &state,
+                EntryFields {
+                    title: Some(title.into()),
+                    task_due: Some(due),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            std::fs::read_to_string(path).unwrap()
+        }
+
+        fn due_line(text: &str) -> String {
+            text.lines()
+                .find_map(|l| l.trim().strip_prefix("due:"))
+                .unwrap_or_else(|| panic!("no due line in {text}"))
+                .trim()
+                .trim_matches('"')
+                .to_owned()
+        }
+
+        // A date: bare, no time.
+        let text = create_with_due("date due", DateOrTime::Date(day(20)));
+        assert_eq!(due_line(&text), "2026-11-20", "{text}");
+
+        // A moment: keeps its time (and the host's offset), not collapsed
+        // to the date.
+        let text = create_with_due("moment due", DateOrTime::Time(at(20, 9, 30)));
+        assert!(
+            due_line(&text).starts_with("2026-11-20T09:30"),
+            "a moment due must keep its time: {}",
+            due_line(&text)
+        );
     }
 
     fn open_task() -> TaskMetaView {
