@@ -20,6 +20,13 @@
 //! Full-text and vector search are not here: the framework's app server indexes
 //! every file of the workspace itself (`workspace.search`).
 //!
+//! # Keeping the cache honest
+//!
+//! Write paths warm the cache after touching a file: the operation itself is
+//! the truth (the file on disk is), so a failed warm-up must not fail the
+//! call — but it is logged, so a stale row can be traced instead of surfacing
+//! as a missing entry hours later.
+//!
 //! The snapshot lives in SQLite rather than in a redb store so that every
 //! process — the app server, a one-shot CLI command, the desktop app — can open
 //! the cache at once. redb takes an exclusive lock on its file.
@@ -272,7 +279,7 @@ pub fn sync_cache(journal: &Journal, conn: &Connection) -> Result<()> {
                 Err(e) => {
                     upsert_stamp(conn, path_str.as_ref(), *mtime)?;
                     conn.execute("DELETE FROM entries WHERE path = ?1", [path_str.as_ref()])?;
-                    eprintln!("warn: {}: {e}", path.display());
+                    tracing::warn!(path = %path.display(), "cache: skipped an unparseable file during sync: {e}");
                 }
             }
         }
@@ -293,7 +300,7 @@ pub fn sync_cache(journal: &Journal, conn: &Connection) -> Result<()> {
         if let Some(title) = dup {
             match dup_policy {
                 DuplicateTitlePolicy::Warn => {
-                    eprintln!("warn: duplicate title detected: `{title}`");
+                    tracing::warn!(title = %title, "cache: duplicate title detected during sync");
                 }
                 DuplicateTitlePolicy::Error => {
                     conn.execute_batch("ROLLBACK")?;
@@ -490,6 +497,29 @@ pub fn upsert_entry_from_path(conn: &Connection, path: &Path) -> Result<()> {
     let path_str = entry.path.to_string_lossy();
     upsert_stamp(conn, path_str.as_ref(), mtime)?;
     upsert_entry(conn, &entry)
+}
+
+/// Warm the cache for one file after a successful write.
+///
+/// The write's result is the truth — the file on disk is — so a failed
+/// warm-up must not fail the operation. But silence is worse than noise: a
+/// missing or stale row otherwise surfaces as a missing entry in `entry_list`
+/// hours later, with no clue it was this call that dropped it. So every
+/// failure is logged with the path it belongs to.
+pub fn warn_upsert(conn: &Connection, path: &Path) {
+    if let Err(e) = upsert_entry_from_path(conn, path) {
+        tracing::warn!(path = %path.display(), "cache: failed to warm an entry after a write; the cache row may be stale or missing: {e}");
+    }
+}
+
+/// Drop a removed file's row from the cache after a successful remove.
+///
+/// Same reasoning as [`warn_upsert`]: the file is gone either way, but a
+/// leftover row would let `entry_list` keep reporting a removed entry.
+pub fn warn_remove(conn: &Connection, path: &Path) {
+    if let Err(e) = remove_from_cache(conn, path) {
+        tracing::warn!(path = %path.display(), "cache: failed to drop a removed entry's row; the cache may report a stale entry: {e}");
+    }
 }
 
 // ── internals ─────────────────────────────────────────────────────────────────
@@ -742,6 +772,8 @@ mod tests {
 
     use super::*;
     use crate::entry::{Entry, Frontmatter};
+    use std::sync::{Arc, Mutex, OnceLock};
+    use tracing_subscriber::layer::SubscriberExt as _;
 
     fn conn_with_schema() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
@@ -902,5 +934,98 @@ mod tests {
             original_path.exists(),
             "the original entry's file must be untouched"
         );
+    }
+
+    // ── warm-up failure logging (issue #386) ─────────────────────────────────
+
+    /// The warm-up helpers must log with the path, never swallow: a failed
+    /// warm-up otherwise surfaces as a missing entry in `entry_list` hours
+    /// later, with no clue which call dropped it.
+    #[test]
+    fn a_failed_warm_up_returns_the_error_it_hit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("no-frontmatter.md");
+        std::fs::write(&path, "hello, no front matter").unwrap();
+
+        // No schema applied: every statement the warm-up runs fails.
+        let conn = Connection::open_in_memory().unwrap();
+        let events = record(|| warn_upsert(&conn, &path));
+
+        assert!(
+            events.iter().any(|fields| fields
+                .iter()
+                .any(|(k, v)| k == "path" && v.contains("no-frontmatter.md"))),
+            "a failed warm-up must log a warning carrying the path; got: {events:?}"
+        );
+    }
+
+    #[test]
+    fn a_failed_warm_up_remove_is_logged_with_the_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("gone.md");
+        std::fs::write(&path, "hello").unwrap();
+
+        let conn = Connection::open_in_memory().unwrap(); // no schema applied
+        let events = record(|| warn_remove(&conn, &path));
+
+        assert!(
+            events.iter().any(|fields| fields
+                .iter()
+                .any(|(k, v)| k == "path" && v.contains("gone.md"))),
+            "a failed cache drop must log a warning carrying the path; got: {events:?}"
+        );
+    }
+
+    /// One recorded event's fields, as (field name, rendered value) pairs.
+    type RecordedEvents = Arc<Mutex<Vec<Vec<(String, String)>>>>;
+
+    /// A `tracing` subscriber that records every event's fields.
+    #[derive(Clone, Default)]
+    struct Recording {
+        events: RecordedEvents,
+    }
+
+    impl<S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>>
+        tracing_subscriber::layer::Layer<S> for Recording
+    {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _ctx: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            struct Fields(Vec<(String, String)>);
+            impl tracing::field::Visit for Fields {
+                fn record_debug(
+                    &mut self,
+                    field: &tracing::field::Field,
+                    value: &dyn std::fmt::Debug,
+                ) {
+                    self.0
+                        .push((field.name().to_owned(), format!("{:?}", value)));
+                }
+            }
+            let mut fields = Fields(Vec::new());
+            event.record(&mut fields);
+            self.events.lock().unwrap().push(fields.0);
+        }
+    }
+
+    /// Install the recording subscriber (once per process — the global
+    /// default can only be set once, and the harness runs tests in parallel,
+    /// so the `OnceLock` both installs it exactly once and publishes the
+    /// sink), run `f`, and return every event's fields.
+    fn record(f: impl FnOnce()) -> Vec<Vec<(String, String)>> {
+        static SINK: OnceLock<RecordedEvents> = OnceLock::new();
+        let events = Arc::clone(SINK.get_or_init(|| {
+            let events: RecordedEvents = Arc::new(Mutex::new(Vec::new()));
+            let sink = Arc::clone(&events);
+            let _ = tracing::subscriber::set_global_default(
+                tracing_subscriber::registry().with(Recording { events: sink }),
+            );
+            events
+        }));
+        events.lock().unwrap().clear();
+        f();
+        events.lock().unwrap().clone()
     }
 }

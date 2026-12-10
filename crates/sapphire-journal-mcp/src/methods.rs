@@ -442,7 +442,7 @@ impl JournalMethods {
                 s.sync()?;
                 let dest = ops::create_entry(s, fields)?;
                 if let Ok(conn) = s.open_conn() {
-                    let _ = cache::upsert_entry_from_path(&conn, &dest);
+                    cache::warn_upsert(&conn, &dest);
                 }
                 Ok(dest)
             })?;
@@ -494,14 +494,14 @@ impl JournalMethods {
                 let renamed = ops::update_entry(&path, &conn, fields)?;
                 let (msg, notify_paths) = match &renamed {
                     Some(new_path) => {
-                        let _ = cache::upsert_entry_from_path(&conn, new_path);
+                        cache::warn_upsert(&conn, new_path);
                         (
                             format!("updated and renamed: {}", new_path.display()),
                             vec![path.clone(), new_path.clone()],
                         )
                     }
                     None => {
-                        let _ = cache::upsert_entry_from_path(&conn, &path);
+                        cache::warn_upsert(&conn, &path);
                         (format!("updated: {}", path.display()), vec![path.clone()])
                     }
                 };
@@ -541,7 +541,7 @@ impl JournalMethods {
                 let renamed = ops::fix_entry(&path)?;
                 // The file may have been edited outside the server (`entry
                 // edit` runs the user's editor on it): refresh its row either way.
-                let _ = cache::upsert_entry_from_path(&conn, renamed.as_deref().unwrap_or(&path));
+                cache::warn_upsert(&conn, renamed.as_deref().unwrap_or(&path));
                 Ok((path, renamed))
             })?;
             match renamed {
@@ -569,7 +569,7 @@ impl JournalMethods {
                 let conn = s.open_conn()?;
                 let path = ops::resolve_entry(&p.entry, &conn)?;
                 ops::remove_entry(&path)?;
-                let _ = cache::remove_from_cache(&conn, &path);
+                cache::warn_remove(&conn, &path);
                 Ok(path)
             })?;
             self.notify_write(std::slice::from_ref(&path));
@@ -659,7 +659,7 @@ impl JournalMethods {
                 };
                 let path = ops::prepare_new_entry(&s.journal, parent)?;
                 if let Ok(conn) = s.open_conn() {
-                    let _ = cache::upsert_entry_from_path(&conn, &path);
+                    cache::warn_upsert(&conn, &path);
                 }
                 Ok(path)
             })?;
@@ -680,7 +680,7 @@ impl JournalMethods {
                 write_entry(&mut entry)?;
                 let final_path = ops::fix_entry(&entry.path)?.unwrap_or_else(|| entry.path.clone());
                 if let Ok(conn) = s.open_conn() {
-                    let _ = cache::upsert_entry_from_path(&conn, &final_path);
+                    cache::warn_upsert(&conn, &final_path);
                 }
                 Ok((old_path, final_path))
             })?;
@@ -812,6 +812,11 @@ fn human_size(bytes: u64) -> String {
 mod tests {
     use super::*;
     use sapphire_journal_api::EntryRef;
+    use std::sync::OnceLock;
+    use tracing::Subscriber;
+    use tracing_subscriber::layer::Context;
+    use tracing_subscriber::layer::SubscriberExt as _;
+    use tracing_subscriber::registry::LookupSpan;
 
     /// A throwaway journal under a fresh `TempDir`, and methods over it. Hold
     /// onto the `TempDir` for the test's duration: dropping it removes the
@@ -945,6 +950,87 @@ mod tests {
         assert_eq!(calls[0].len(), 2, "rename must carry both paths");
         assert_eq!(calls[0][0], old_path, "old path must come first");
         assert_ne!(calls[0][1], old_path, "second path must be the new one");
+    }
+
+    // ── cache warm-up failures must be visible (issue #386) ──────────────────
+
+    /// One recorded event's fields, as (field name, rendered value) pairs.
+    type RecordedEvents = Arc<Mutex<Vec<Vec<(String, String)>>>>;
+
+    /// A `tracing` subscriber that records every event's fields.
+    #[derive(Clone, Default)]
+    struct Recording {
+        events: RecordedEvents,
+    }
+
+    impl<S: Subscriber + for<'a> LookupSpan<'a>> tracing_subscriber::layer::Layer<S> for Recording {
+        fn on_event(&self, event: &tracing::Event<'_>, _ctx: Context<'_, S>) {
+            struct Fields(Vec<(String, String)>);
+            impl tracing::field::Visit for Fields {
+                fn record_debug(
+                    &mut self,
+                    field: &tracing::field::Field,
+                    value: &dyn std::fmt::Debug,
+                ) {
+                    self.0
+                        .push((field.name().to_owned(), format!("{:?}", value)));
+                }
+            }
+            let mut fields = Fields(Vec::new());
+            event.record(&mut fields);
+            self.events.lock().unwrap().push(fields.0);
+        }
+    }
+
+    /// Install the recording subscriber and run `f`, returning the events
+    /// the recording collected during it.
+    ///
+    /// The global default can only be set once per process, and the test
+    /// harness runs these tests on parallel threads — so the subscriber is
+    /// installed exactly once (guarded by the `OnceLock` below, which also
+    /// guarantees it is installed *before* any test reads it), and every
+    /// test gets its own sink by taking a fresh `Recording` over a shared
+    /// events vector at install time.
+    fn with_recording(f: impl FnOnce()) -> Vec<Vec<(String, String)>> {
+        static SINK: OnceLock<Sink> = OnceLock::new();
+        let sink = SINK.get_or_init(|| {
+            let events: RecordedEvents = Arc::new(Mutex::new(Vec::new()));
+            let subscriber = tracing_subscriber::registry().with(Recording {
+                events: Arc::clone(&events),
+            });
+            let _ = tracing::subscriber::set_global_default(subscriber);
+            Sink(events)
+        });
+        sink.0.lock().unwrap().clear();
+        f();
+        sink.0.lock().unwrap().clone()
+    }
+
+    /// The one recording sink, shared by every test that records.
+    struct Sink(RecordedEvents);
+
+    #[test]
+    fn a_successful_warm_up_logs_nothing() {
+        let (_journal_dir, methods) = test_methods();
+
+        let events = with_recording(|| {
+            methods
+                .entry_new(new_params("Quiet Warm-up"))
+                .expect("entry_new failed");
+        });
+
+        let recorded = events;
+        let noise: Vec<&Vec<(String, String)>> = recorded
+            .iter()
+            .filter(|fields| {
+                fields.iter().any(|(k, _)| k == "path")
+                    && fields.iter().any(|(_, v)| v.contains("failed to warm"))
+            })
+            .collect();
+        assert!(
+            noise.is_empty(),
+            "a warm-up that succeeded must not warn; got: {noise:?}"
+        );
     }
 
     #[test]

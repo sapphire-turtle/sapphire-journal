@@ -7597,6 +7597,8 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "toml",
+ "tracing",
+ "tracing-subscriber",
  "uuid",
 ]
 
@@ -7638,6 +7640,7 @@ version = "0.7.0"
 dependencies = [
  "anyhow",
  "rmcp",
+ "rusqlite",
  "sapphire-framework",
  "sapphire-journal-api",
  "sapphire-journal-core",
@@ -7647,6 +7650,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
