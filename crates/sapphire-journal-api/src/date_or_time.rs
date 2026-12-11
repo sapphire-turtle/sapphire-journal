@@ -185,7 +185,11 @@ mod tests {
     }
 
     /// The round trip keeps the *variant*: a date comes back all day, a
-    /// moment with its offset — not one silently becoming the other.
+    /// moment stays a moment — not one silently becoming the other. The
+    /// moment's serialized text is `time::format` of the parsed instant,
+    /// which prints in the *host's* offset, so the round trip is compared
+    /// as instants rather than as text: `+09:00` in, `+09:00` out only
+    /// holds on a JST host (the CI failure that pinned this down).
     #[test]
     fn serde_round_trip_keeps_the_variant() {
         let date: DateOrTime = serde_json::from_str("\"2026-11-08\"").unwrap();
@@ -199,10 +203,15 @@ mod tests {
         let moment: DateOrTime = serde_json::from_str("\"2026-11-08T10:00+09:00\"").unwrap();
         assert!(!moment.is_date());
         assert_eq!(
-            serde_json::to_string(&moment).unwrap(),
-            "\"2026-11-08T10:00+09:00\"",
-            "a moment keeps its offset"
+            moment.start_bound(),
+            time::parse("2026-11-08T10:00+09:00").unwrap(),
+            "the moment is the same instant after the round trip"
         );
+        // And the text round trip keeps the variant: still a moment, not
+        // a date that became all-day.
+        let text =
+            serde_json::from_str::<DateOrTime>(&serde_json::to_string(&moment).unwrap()).unwrap();
+        assert_eq!(text, moment, "a moment stays a moment");
     }
 
     /// Surrounding whitespace is not part of the value: the CLI hands over

@@ -454,16 +454,21 @@ impl JournalMethods {
 
     pub fn entry_modify(&self, p: EntryModifyParams) -> Result<String, String> {
         (|| -> anyhow::Result<String> {
+            // An empty or whitespace-only string names nothing: the parsers
+            // map it to `None` (fields.rs), so `entry_modify { task_due: "" }`
+            // is not "clear the due date" — it is the empty update the check
+            // below refuses.
+            let named = |v: &Option<String>| v.as_deref().is_some_and(|s| !s.trim().is_empty());
             if p.title.is_none()
                 && p.body.is_none()
                 && p.slug.is_none()
-                && p.tags.is_none()
-                && p.task_due.is_none()
+                && !named(&p.tags)
+                && !named(&p.task_due)
                 && p.task_status.is_none()
-                && p.task_started_at.is_none()
-                && p.task_closed_at.is_none()
-                && p.event_start.is_none()
-                && p.event_end.is_none()
+                && !named(&p.task_started_at)
+                && !named(&p.task_closed_at)
+                && !named(&p.event_start)
+                && !named(&p.event_end)
                 && p.hidden.is_none()
                 && p.parent.is_unchanged()
             {
@@ -812,6 +817,7 @@ fn human_size(bytes: u64) -> String {
 mod tests {
     use super::*;
     use sapphire_journal_api::EntryRef;
+    use sapphire_journal_api::time;
 
     /// A throwaway journal under a fresh `TempDir`, and methods over it. Hold
     /// onto the `TempDir` for the test's duration: dropping it removes the
@@ -908,6 +914,9 @@ mod tests {
     /// The date fields survive the MCP trip in both shapes: a bare date
     /// stays all-day, a moment keeps its time. Both `entry_new` and
     /// `entry_modify` parse them through the same helper, so one create and
+    /// The date fields survive the MCP trip in both shapes: a bare date
+    /// stays all-day, a moment keeps its time. Both `entry_new` and
+    /// `entry_modify` parse them through the same helper, so one create and
     /// one modify cover the path.
     #[test]
     fn entry_new_and_modify_keep_date_and_datetime_shapes() {
@@ -921,6 +930,7 @@ mod tests {
             })
             .expect("entry_new with date fields failed");
         let path = path_from_created_message(&msg);
+        assert!(msg.starts_with("created: "), "{msg}");
 
         let entry = methods
             .entry_show(EntryShowParams {
@@ -931,9 +941,20 @@ mod tests {
             entry.contains("due 2026-11-20"),
             "a bare date stays bare: {entry}"
         );
-        assert!(
-            entry.contains("2026-11-20T09:00"),
-            "a moment keeps its time: {entry}"
+        // `entry_show` renders the event as one `event: start – end`
+        // line; the shown instant is what the entry carried, in the
+        // host's zone, so compare the instants rather than the text.
+        let shown: sapphire_journal_api::DateOrTime = entry
+            .lines()
+            .find_map(|l| l.strip_prefix("event:"))
+            .and_then(|rest| rest.split(" – ").next())
+            .expect("the shown entry carries the event")
+            .parse()
+            .expect("event_start parses");
+        assert_eq!(
+            shown.start_bound(),
+            time::parse("2026-11-20T09:00:00+09:00").unwrap(),
+            "the moment is the same instant the entry carried"
         );
 
         let modified = methods
@@ -944,13 +965,14 @@ mod tests {
             })
             .expect("entry_modify with a due failed");
         assert!(modified.starts_with("updated"), "{modified}");
+
         let entry = methods
             .entry_show(EntryShowParams {
                 entry: EntryRef::Path(path.clone()),
             })
             .expect("entry_show failed");
         assert!(
-            entry.contains("2026-11-21"),
+            entry.contains("due 2026-11-21"),
             "surrounding whitespace trimmed: {entry}"
         );
     }
