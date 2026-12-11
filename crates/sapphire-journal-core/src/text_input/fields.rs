@@ -18,9 +18,17 @@ pub fn parse_tags_csv(tags: Option<&str>) -> Option<Vec<String>> {
     })
 }
 
+/// Parse an optional timestamp, mapping an empty (or whitespace-only) string
+/// to `None` — "no value" — the same way [`parse_optional_date_or_time`]
+/// does. An `entry_modify { task_started_at: "" }` is therefore not a
+/// parse error but the empty update the callers' gates refuse.
 pub fn parse_optional_datetime(s: Option<&str>) -> Result<Option<Timestamp>> {
-    s.map(|s| parse_datetime(s).map_err(Error::InvalidInput))
-        .transpose()
+    match s {
+        Some(s) if !s.trim().is_empty() => parse_datetime(s.trim())
+            .map(Some)
+            .map_err(Error::InvalidInput),
+        _ => Ok(None),
+    }
 }
 
 /// Parse a `due` / event value, keeping a date-only input as a date (all day).
@@ -90,5 +98,11 @@ mod tests {
             .unwrap();
         assert_eq!(v, "2026-11-08T10:00+09:00".parse::<Timestamp>().unwrap());
         assert_eq!(parse_optional_datetime(None).unwrap(), None);
+    }
+
+    #[test]
+    fn a_datetime_empty_or_whitespace_value_is_none() {
+        assert_eq!(parse_optional_datetime(Some("")).unwrap(), None);
+        assert_eq!(parse_optional_datetime(Some("   ")).unwrap(), None);
     }
 }
