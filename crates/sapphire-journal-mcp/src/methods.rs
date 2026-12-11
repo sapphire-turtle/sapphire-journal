@@ -914,9 +914,6 @@ mod tests {
     /// The date fields survive the MCP trip in both shapes: a bare date
     /// stays all-day, a moment keeps its time. Both `entry_new` and
     /// `entry_modify` parse them through the same helper, so one create and
-    /// The date fields survive the MCP trip in both shapes: a bare date
-    /// stays all-day, a moment keeps its time. Both `entry_new` and
-    /// `entry_modify` parse them through the same helper, so one create and
     /// one modify cover the path.
     #[test]
     fn entry_new_and_modify_keep_date_and_datetime_shapes() {
