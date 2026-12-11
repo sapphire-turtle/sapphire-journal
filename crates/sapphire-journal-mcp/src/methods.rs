@@ -487,27 +487,30 @@ impl JournalMethods {
                 parent: p.parent,
                 ..fields
             };
-            let (msg, notify_paths) = self.with_state(|s| {
+            let msg = self.with_state(|s| {
                 s.sync()?;
                 let conn = s.open_conn()?;
                 let path = ops::resolve_entry(&p.entry, &conn)?;
-                let renamed = ops::update_entry(&path, &conn, fields)?;
-                let (msg, notify_paths) = match &renamed {
+                // update_entry notifies through the observer itself: a modify
+                // that changes nothing writes no file and must not re-mark
+                // the entry for sync (#326).
+                let renamed =
+                    ops::update_entry(&path, &conn, fields, self.write_observer.as_ref())?;
+                let msg = match &renamed {
                     Some(new_path) => {
                         let _ = cache::upsert_entry_from_path(&conn, new_path);
-                        (
-                            format!("updated and renamed: {}", new_path.display()),
-                            vec![path.clone(), new_path.clone()],
-                        )
+                        format!("updated and renamed: {}", new_path.display())
                     }
                     None => {
+                        // The file was written only if the modify changed
+                        // something; the row is refreshed either way (the
+                        // file may have been edited outside the server).
                         let _ = cache::upsert_entry_from_path(&conn, &path);
-                        (format!("updated: {}", path.display()), vec![path.clone()])
+                        format!("updated: {}", path.display())
                     }
                 };
-                Ok((msg, notify_paths))
+                Ok(msg)
             })?;
-            self.notify_write(&notify_paths);
             Ok(msg)
         })()
         .map_err(|e| e.to_string())
@@ -538,14 +541,14 @@ impl JournalMethods {
             let (path, renamed) = self.with_state(|s| {
                 let conn = s.open_conn()?;
                 let path = ops::resolve_entry(&p.entry, &conn)?;
-                let renamed = ops::fix_entry(&path)?;
+                let (new_path, written) = ops::fix_entry(&path)?;
                 // The file may have been edited outside the server (`entry
                 // edit` runs the user's editor on it): refresh its row either way.
-                let _ = cache::upsert_entry_from_path(&conn, renamed.as_deref().unwrap_or(&path));
-                Ok((path, renamed))
+                let _ = cache::upsert_entry_from_path(&conn, new_path.as_deref().unwrap_or(&path));
+                Ok((path, (new_path, written)))
             })?;
             match renamed {
-                Some(new_path) => {
+                (Some(new_path), _) => {
                     self.notify_write(&[path.clone(), new_path.clone()]);
                     Ok(format!(
                         "renamed: {} → {}",
@@ -553,8 +556,10 @@ impl JournalMethods {
                         new_path.file_name().unwrap_or_default().to_string_lossy(),
                     ))
                 }
-                None => {
-                    self.notify_write(std::slice::from_ref(&path));
+                (None, written) => {
+                    if written {
+                        self.notify_write(std::slice::from_ref(&path));
+                    }
                     Ok(format!("ok: {} (already correct)", path.display()))
                 }
             }
@@ -677,18 +682,25 @@ impl JournalMethods {
             let (old_path, final_path) = self.with_state(|s| {
                 ensure_inside(&s.journal, &entry.path)?;
                 let old_path = entry.path.clone();
-                write_entry(&mut entry)?;
-                let final_path = ops::fix_entry(&entry.path)?.unwrap_or_else(|| entry.path.clone());
+                let written = write_entry(&mut entry)?;
+                let (final_path, fixed) = ops::fix_entry(&entry.path)?;
+                // Notify only when something actually landed: a save whose
+                // content was already on disk and whose fix had nothing to
+                // sync is a no-op, and must not re-mark the entry for sync
+                // (#326). A rename always moves the file.
+                if written || fixed || old_path != final_path {
+                    let paths = if old_path == final_path {
+                        vec![final_path.clone()]
+                    } else {
+                        vec![old_path.clone(), final_path.clone()]
+                    };
+                    self.notify_write(&paths);
+                }
                 if let Ok(conn) = s.open_conn() {
                     let _ = cache::upsert_entry_from_path(&conn, &final_path);
                 }
                 Ok((old_path, final_path))
             })?;
-            if old_path == final_path {
-                self.notify_write(std::slice::from_ref(&final_path));
-            } else {
-                self.notify_write(&[old_path, final_path.clone()]);
-            }
             Ok(final_path.display().to_string())
         })()
         .map_err(|e| e.to_string())
