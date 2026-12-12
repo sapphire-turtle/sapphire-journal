@@ -460,10 +460,12 @@ impl JournalMethods {
             //   to clear all tags" (params.rs) — so a present-but-empty
             //   `tags` counts as an update. `tags: None` stays "leave
             //   untouched".
-            // - Every other string field maps an empty or whitespace-only
-            //   string to `None` in the parsers (fields.rs): `""` names
-            //   nothing, so it is not an update. `entry_modify { task_due: "" }`
-            //   is the empty update the check below refuses.
+            // - The date/time fields map an empty or whitespace-only string
+            //   to `None` in the parsers (fields.rs): `""` names nothing, so
+            //   it is not an update. `entry_modify { task_due: "" }` is the
+            //   empty update the check below refuses. (`title`, `body`,
+            //   `slug` and `task_status` are free-form and gate on presence
+            //   alone — an empty one writes through.)
             let named = |v: &Option<String>| v.as_deref().is_some_and(|s| !s.trim().is_empty());
             if p.title.is_none()
                 && p.body.is_none()
