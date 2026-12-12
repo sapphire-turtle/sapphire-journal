@@ -1708,6 +1708,15 @@ mod tests {
         read_entry(path).unwrap().frontmatter.updated_at
     }
 
+    /// What `renamed_entry_with_observer` returns: the temp directory, the
+    /// entry handle, its current path, and the observer's recorded calls.
+    type ObservedRename = (
+        tempfile::TempDir,
+        Entry,
+        PathBuf,
+        std::sync::Arc<std::sync::Mutex<Vec<Vec<PathBuf>>>>,
+    );
+
     #[test]
     fn fix_of_an_unchanged_entry_keeps_updated_at() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1755,12 +1764,7 @@ mod tests {
     /// handle follows the reported move: after the helper's first fix the
     /// entry sits back at the canonical `2026/` path, and a second call on
     /// the same handle is a no-op that can be compared against the first.
-    fn renamed_entry_with_observer() -> (
-        tempfile::TempDir,
-        Entry,
-        std::path::PathBuf,
-        std::sync::Arc<std::sync::Mutex<Vec<Vec<PathBuf>>>>,
-    ) {
+    fn renamed_entry_with_observer() -> ObservedRename {
         let tmp = tempfile::tempdir().unwrap();
         let id = GrainId::now_unix();
         let path = write_entry_file(tmp.path(), id, "keep", "body");
