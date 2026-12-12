@@ -454,16 +454,29 @@ impl JournalMethods {
 
     pub fn entry_modify(&self, p: EntryModifyParams) -> Result<String, String> {
         (|| -> anyhow::Result<String> {
+            // Two kinds of string field, two kinds of emptiness:
+            //
+            // - `tags` is the documented *clear* signal — "pass empty string
+            //   to clear all tags" (params.rs) — so a present-but-empty
+            //   `tags` counts as an update. `tags: None` stays "leave
+            //   untouched".
+            // - The date/time fields map an empty or whitespace-only string
+            //   to `None` in the parsers (fields.rs): `""` names nothing, so
+            //   it is not an update. `entry_modify { task_due: "" }` is the
+            //   empty update the check below refuses. (`title`, `body`,
+            //   `slug` and `task_status` are free-form and gate on presence
+            //   alone — an empty one writes through.)
+            let named = |v: &Option<String>| v.as_deref().is_some_and(|s| !s.trim().is_empty());
             if p.title.is_none()
                 && p.body.is_none()
                 && p.slug.is_none()
                 && p.tags.is_none()
-                && p.task_due.is_none()
+                && !named(&p.task_due)
                 && p.task_status.is_none()
-                && p.task_started_at.is_none()
-                && p.task_closed_at.is_none()
-                && p.event_start.is_none()
-                && p.event_end.is_none()
+                && !named(&p.task_started_at)
+                && !named(&p.task_closed_at)
+                && !named(&p.event_start)
+                && !named(&p.event_end)
                 && p.hidden.is_none()
                 && p.parent.is_unchanged()
             {
@@ -812,6 +825,7 @@ fn human_size(bytes: u64) -> String {
 mod tests {
     use super::*;
     use sapphire_journal_api::EntryRef;
+    use sapphire_journal_api::time;
 
     /// A throwaway journal under a fresh `TempDir`, and methods over it. Hold
     /// onto the `TempDir` for the test's duration: dropping it removes the
@@ -903,6 +917,171 @@ mod tests {
             .entry_new(new_params("After The Panic"))
             .expect("entry_new failed after the mutex was poisoned");
         assert!(msg.starts_with("created: "), "{msg}");
+    }
+
+    /// The date fields survive the MCP trip in both shapes: a bare date
+    /// stays all-day, a moment keeps its time. Both `entry_new` and
+    /// `entry_modify` parse them through the same helper, so one create and
+    /// one modify cover the path.
+    #[test]
+    fn entry_new_and_modify_keep_date_and_datetime_shapes() {
+        let (_dir, methods) = test_methods();
+
+        let msg = methods
+            .entry_new(EntryNewParams {
+                task_due: Some("2026-11-20".into()),
+                event_start: Some("2026-11-20T09:00+09:00".into()),
+                ..new_params("date shapes")
+            })
+            .expect("entry_new with date fields failed");
+        let path = path_from_created_message(&msg);
+        assert!(msg.starts_with("created: "), "{msg}");
+
+        let entry = methods
+            .entry_show(EntryShowParams {
+                entry: EntryRef::Path(path.clone()),
+            })
+            .expect("entry_show failed");
+        assert!(
+            entry.contains("due 2026-11-20"),
+            "a bare date stays bare: {entry}"
+        );
+        // `entry_show` renders the event as one `event: start – end`
+        // line; the shown instant is what the entry carried, in the
+        // host's zone, so compare the instants rather than the text.
+        let shown: sapphire_journal_api::DateOrTime = entry
+            .lines()
+            .find_map(|l| l.strip_prefix("event:"))
+            .and_then(|rest| rest.split(" – ").next())
+            .expect("the shown entry carries the event")
+            .parse()
+            .expect("event_start parses");
+        assert_eq!(
+            shown.start_bound(),
+            time::parse("2026-11-20T09:00:00+09:00").unwrap(),
+            "the moment is the same instant the entry carried"
+        );
+
+        let modified = methods
+            .entry_modify(EntryModifyParams {
+                entry: EntryRef::Path(path.clone()),
+                task_due: Some("  2026-11-21  ".into()),
+                ..EntryModifyParams::of(EntryRef::Path(path.clone()))
+            })
+            .expect("entry_modify with a due failed");
+        assert!(modified.starts_with("updated"), "{modified}");
+
+        let entry = methods
+            .entry_show(EntryShowParams {
+                entry: EntryRef::Path(path.clone()),
+            })
+            .expect("entry_show failed");
+        assert!(
+            entry.contains("due 2026-11-21"),
+            "surrounding whitespace trimmed: {entry}"
+        );
+    }
+
+    /// An empty `tags` string is the documented clear signal (params.rs:
+    /// "Pass empty string to clear all tags") and must stay an update; every
+    /// other string field maps `""` to `None` in the parsers, so it names
+    /// nothing and the call is the empty update the gate refuses.
+    #[test]
+    fn an_empty_tags_string_clears_but_empty_date_fields_name_nothing() {
+        let (_dir, methods) = test_methods();
+        let msg = methods
+            .entry_new(EntryNewParams {
+                tags: Some("work,project".into()),
+                ..new_params("tag clearing")
+            })
+            .expect("entry_new failed");
+        let path = path_from_created_message(&msg);
+        let entry_ref = EntryRef::Path(path.clone());
+
+        let shown = methods
+            .entry_show(EntryShowParams {
+                entry: entry_ref.clone(),
+            })
+            .expect("entry_show failed");
+        assert!(shown.contains("tags:     work, project"), "{shown}");
+
+        // The documented clear: present-but-empty tags is an update.
+        let cleared = methods
+            .entry_modify(EntryModifyParams {
+                entry: entry_ref.clone(),
+                tags: Some(String::new()),
+                ..EntryModifyParams::of(entry_ref.clone())
+            })
+            .expect("clearing tags with an empty string failed");
+        assert!(cleared.starts_with("updated"), "{cleared}");
+        let shown = methods
+            .entry_show(EntryShowParams {
+                entry: entry_ref.clone(),
+            })
+            .expect("entry_show failed");
+        assert!(!shown.contains("tags:"), "tags line must be gone: {shown}");
+
+        // An empty datetime string names nothing: the parsers map it to
+        // `None`, so the call is the empty update the gate refuses.
+        for (field, err) in [
+            (
+                "task_due",
+                methods.entry_modify(EntryModifyParams {
+                    entry: entry_ref.clone(),
+                    task_due: Some(String::new()),
+                    ..EntryModifyParams::of(entry_ref.clone())
+                }),
+            ),
+            (
+                "task_started_at",
+                methods.entry_modify(EntryModifyParams {
+                    entry: entry_ref.clone(),
+                    task_started_at: Some(String::new()),
+                    ..EntryModifyParams::of(entry_ref.clone())
+                }),
+            ),
+            (
+                "event_start",
+                methods.entry_modify(EntryModifyParams {
+                    entry: entry_ref.clone(),
+                    event_start: Some(String::new()),
+                    ..EntryModifyParams::of(entry_ref.clone())
+                }),
+            ),
+        ] {
+            let err = err.unwrap_err();
+            assert!(
+                err.contains("nothing to update"),
+                "{field}: empty string must be the empty update, got: {err:?}"
+            );
+        }
+
+        // The same string alongside a real field is a valid update — the
+        // empty field contributes nothing, the named one applies.
+        let mixed = methods
+            .entry_modify(EntryModifyParams {
+                entry: entry_ref.clone(),
+                title: Some("tag clearing, retitled".into()),
+                task_due: Some(String::new()),
+                ..EntryModifyParams::of(entry_ref.clone())
+            })
+            .expect("title + empty task_due failed");
+        assert!(mixed.starts_with("updated"), "{mixed}");
+    }
+
+    /// `parse_optional_datetime` trims and maps an empty/whitespace-only
+    /// string to `None` — the same "no value" semantics
+    /// `parse_optional_date_or_time` documents — so the MCP-side gate and
+    /// the parser agree on what `""` means for every string field.
+    #[test]
+    fn datetime_helpers_agree_on_empty_strings() {
+        use sapphire_journal_core::text_input::fields::{
+            parse_optional_date_or_time, parse_optional_datetime,
+        };
+        for empty in [Some(""), Some("   ")] {
+            assert_eq!(parse_optional_datetime(empty).unwrap(), None);
+            assert_eq!(parse_optional_date_or_time(empty).unwrap(), None);
+        }
     }
 
     #[test]

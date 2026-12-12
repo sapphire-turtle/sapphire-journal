@@ -18,13 +18,91 @@ pub fn parse_tags_csv(tags: Option<&str>) -> Option<Vec<String>> {
     })
 }
 
+/// Parse an optional timestamp, mapping an empty (or whitespace-only) string
+/// to `None` — "no value" — the same way [`parse_optional_date_or_time`]
+/// does. An `entry_modify { task_started_at: "" }` is therefore not a
+/// parse error but the empty update the callers' gates refuse.
 pub fn parse_optional_datetime(s: Option<&str>) -> Result<Option<Timestamp>> {
-    s.map(|s| parse_datetime(s).map_err(Error::InvalidInput))
-        .transpose()
+    match s {
+        Some(s) if !s.trim().is_empty() => parse_datetime(s.trim())
+            .map(Some)
+            .map_err(Error::InvalidInput),
+        _ => Ok(None),
+    }
 }
 
 /// Parse a `due` / event value, keeping a date-only input as a date (all day).
+///
+/// An empty (or whitespace-only) string parses to `None` — "no value" — the
+/// same way `parse_tags_csv` drops empty tags: MCP callers that carry fields
+/// as optional strings can send `""` for "not set" without tripping the
+/// parser's error path.
 pub fn parse_optional_date_or_time(s: Option<&str>) -> Result<Option<DateOrTime>> {
-    s.map(|s| s.parse().map_err(Error::InvalidInput))
-        .transpose()
+    match s {
+        Some(s) if !s.trim().is_empty() => s.trim().parse().map(Some).map_err(Error::InvalidInput),
+        _ => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tags_csv_trims_and_drops_empties() {
+        assert_eq!(
+            parse_tags_csv(Some(" work, project ,,work ")),
+            Some(vec![
+                "work".to_owned(),
+                "project".to_owned(),
+                "work".to_owned()
+            ])
+        );
+        assert_eq!(parse_tags_csv(None), None);
+        assert_eq!(parse_tags_csv(Some("")), Some(vec![]));
+    }
+
+    #[test]
+    fn a_date_only_value_stays_a_date() {
+        let v = parse_optional_date_or_time(Some("2026-11-08"))
+            .unwrap()
+            .unwrap();
+        assert!(v.is_date());
+    }
+
+    #[test]
+    fn a_datetime_value_stays_a_time() {
+        let v = parse_optional_date_or_time(Some("2026-11-08T10:00+09:00"))
+            .unwrap()
+            .unwrap();
+        assert!(!v.is_date());
+    }
+
+    #[test]
+    fn an_empty_or_whitespace_value_is_none() {
+        assert_eq!(parse_optional_date_or_time(None).unwrap(), None);
+        assert_eq!(parse_optional_date_or_time(Some("")).unwrap(), None);
+        assert_eq!(parse_optional_date_or_time(Some("   ")).unwrap(), None);
+    }
+
+    #[test]
+    fn garbage_is_an_error() {
+        let err = parse_optional_date_or_time(Some("11/08")).unwrap_err();
+        assert!(matches!(err, Error::InvalidInput(_)), "{err:?}");
+    }
+
+    #[test]
+    fn a_datetime_timestamp_parses() {
+        let v = parse_optional_datetime(Some("2026-11-08T10:00+09:00"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(v, "2026-11-08T10:00+09:00".parse::<Timestamp>().unwrap());
+        assert_eq!(parse_optional_datetime(None).unwrap(), None);
+    }
+
+    #[test]
+    fn a_datetime_empty_or_whitespace_value_is_none() {
+        assert_eq!(parse_optional_datetime(Some("")).unwrap(), None);
+        assert_eq!(parse_optional_datetime(Some("   ")).unwrap(), None);
+    }
 }

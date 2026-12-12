@@ -1248,31 +1248,63 @@ mod tests {
         }
     }
 
+    /// A date-only due stays a date on disk — bare, no time — and a moment
+    /// due stays a moment. The YAML writer may quote the value; either way
+    /// a date gains no time and a moment keeps its time.
+    ///
+    /// Each case gets its own journal, so a `JournalState`'s handle into the
+    /// app context is never left pointing at a dropped tempdir. The cache
+    /// dir lives on the process-global context, and `AppContext::set_cache_dir`
+    /// is first-writer-wins: the first case's scratch dir is the one every
+    /// later call uses, so the helper holds the tempdir for the test's
+    /// duration — a later call cannot point the context at a dropped dir.
     #[test]
-    fn create_keeps_date_only_due() {
-        let tmp = tempfile::tempdir().unwrap();
-        // The cache lives under the app context; point it at a scratch directory.
-        let cache = tempfile::tempdir().unwrap();
-        crate::JOURNAL_CTX.set_cache_dir(cache.path().to_path_buf());
-        let journal = crate::journal::Journal::init(tmp.path()).unwrap();
-        let state = JournalState::open(journal).unwrap();
-        let path = create_entry(
-            &state,
-            EntryFields {
-                title: Some("due date".into()),
-                task_due: Some(DateOrTime::Date(day(20))),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        let text = std::fs::read_to_string(path).unwrap();
-        // The YAML writer may quote the value (`"2026-11-20"`); either way it is
-        // the bare date, with no time.
-        let due = text
-            .lines()
-            .find_map(|l| l.trim().strip_prefix("due:"))
-            .unwrap_or_else(|| panic!("no due line in {text}"));
-        assert_eq!(due.trim().trim_matches('"'), "2026-11-20", "{text}");
+    fn create_keeps_date_and_datetime_shapes() {
+        fn create_with_due(title: &str, due: DateOrTime) -> (String, tempfile::TempDir) {
+            let tmp = tempfile::tempdir().unwrap();
+            // The cache lives under the app context. `set_cache_dir` is
+            // first-writer-wins, so the first case's scratch dir is the one
+            // every later call uses; holding the tempdir for the test's
+            // duration keeps the context pointing at a live directory.
+            let cache = tempfile::tempdir().unwrap();
+            crate::JOURNAL_CTX.set_cache_dir(cache.path().to_path_buf());
+            let journal = crate::journal::Journal::init(tmp.path()).unwrap();
+            let state = JournalState::open(journal).unwrap();
+            let path = create_entry(
+                &state,
+                EntryFields {
+                    title: Some(title.into()),
+                    task_due: Some(due),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let text = std::fs::read_to_string(path).unwrap();
+            (text, cache)
+        }
+
+        fn due_line(text: &str) -> String {
+            text.lines()
+                .find_map(|l| l.trim().strip_prefix("due:"))
+                .unwrap_or_else(|| panic!("no due line in {text}"))
+                .trim()
+                .trim_matches('"')
+                .to_owned()
+        }
+
+        // A date: bare, no time. The TempDir rides along in the return so
+        // the scratch cache dir outlives every later call.
+        let (text, _keep) = create_with_due("date due", DateOrTime::Date(day(20)));
+        assert_eq!(due_line(&text), "2026-11-20", "{text}");
+
+        // A moment: keeps its time (and the host's offset), not collapsed
+        // to the date.
+        let (text, _keep) = create_with_due("moment due", DateOrTime::Time(at(20, 9, 30)));
+        assert!(
+            due_line(&text).starts_with("2026-11-20T09:30"),
+            "a moment due must keep its time: {}",
+            due_line(&text)
+        );
     }
 
     fn open_task() -> TaskMetaView {
