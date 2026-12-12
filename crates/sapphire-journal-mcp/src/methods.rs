@@ -441,8 +441,9 @@ impl JournalMethods {
             let dest = self.with_state(|s| {
                 s.sync()?;
                 let dest = ops::create_entry(s, fields)?;
-                if let Ok(conn) = s.open_conn() {
-                    cache::warn_upsert(&conn, &dest);
+                match s.open_conn() {
+                    Ok(conn) => cache::warn_upsert(&conn, &dest),
+                    Err(e) => cache::warn_conn_open("entry_new", e),
                 }
                 Ok(dest)
             })?;
@@ -658,8 +659,9 @@ impl JournalMethods {
                     None => None,
                 };
                 let path = ops::prepare_new_entry(&s.journal, parent)?;
-                if let Ok(conn) = s.open_conn() {
-                    cache::warn_upsert(&conn, &path);
+                match s.open_conn() {
+                    Ok(conn) => cache::warn_upsert(&conn, &path),
+                    Err(e) => cache::warn_conn_open("entry_new_scaffold", e),
                 }
                 Ok(path)
             })?;
@@ -679,8 +681,9 @@ impl JournalMethods {
                 let old_path = entry.path.clone();
                 write_entry(&mut entry)?;
                 let final_path = ops::fix_entry(&entry.path)?.unwrap_or_else(|| entry.path.clone());
-                if let Ok(conn) = s.open_conn() {
-                    cache::warn_upsert(&conn, &final_path);
+                match s.open_conn() {
+                    Ok(conn) => cache::warn_upsert(&conn, &final_path),
+                    Err(e) => cache::warn_conn_open("entry_edit", e),
                 }
                 Ok((old_path, final_path))
             })?;
@@ -812,7 +815,6 @@ fn human_size(bytes: u64) -> String {
 mod tests {
     use super::*;
     use sapphire_journal_api::EntryRef;
-    use std::sync::OnceLock;
     use tracing::Subscriber;
     use tracing_subscriber::layer::Context;
     use tracing_subscriber::layer::SubscriberExt as _;
@@ -982,32 +984,23 @@ mod tests {
         }
     }
 
-    /// Install the recording subscriber and run `f`, returning the events
-    /// the recording collected during it.
+    /// Run `f` under a fresh recording subscriber, as *this thread's*
+    /// default, and return every event's fields it collected.
     ///
-    /// The global default can only be set once per process, and the test
-    /// harness runs these tests on parallel threads — so the subscriber is
-    /// installed exactly once (guarded by the `OnceLock` below, which also
-    /// guarantees it is installed *before* any test reads it), and every
-    /// test gets its own sink by taking a fresh `Recording` over a shared
-    /// events vector at install time.
+    /// `with_default` is thread-local and scoped to `f`, so two tests
+    /// running in parallel record into separate sinks — no global default,
+    /// no shared sink to `clear()` between one test's event and another's
+    /// read. The MCP call sites warn from the calling thread, so a
+    /// connection that fails to open there is caught by this too.
     fn with_recording(f: impl FnOnce()) -> Vec<Vec<(String, String)>> {
-        static SINK: OnceLock<Sink> = OnceLock::new();
-        let sink = SINK.get_or_init(|| {
-            let events: RecordedEvents = Arc::new(Mutex::new(Vec::new()));
-            let subscriber = tracing_subscriber::registry().with(Recording {
-                events: Arc::clone(&events),
-            });
-            let _ = tracing::subscriber::set_global_default(subscriber);
-            Sink(events)
+        let events: RecordedEvents = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::registry().with(Recording {
+            events: Arc::clone(&events),
         });
-        sink.0.lock().unwrap().clear();
-        f();
-        sink.0.lock().unwrap().clone()
+        tracing::subscriber::with_default(subscriber, f);
+        events.lock().unwrap().clone()
     }
 
-    /// The one recording sink, shared by every test that records.
-    struct Sink(RecordedEvents);
 
     #[test]
     fn a_successful_warm_up_logs_nothing() {
@@ -1019,8 +1012,7 @@ mod tests {
                 .expect("entry_new failed");
         });
 
-        let recorded = events;
-        let noise: Vec<&Vec<(String, String)>> = recorded
+        let noise: Vec<&Vec<(String, String)>> = events
             .iter()
             .filter(|fields| {
                 fields.iter().any(|(k, _)| k == "path")

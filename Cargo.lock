@@ -7640,7 +7640,6 @@ version = "0.7.0"
 dependencies = [
  "anyhow",
  "rmcp",
- "rusqlite",
  "sapphire-framework",
  "sapphire-journal-api",
  "sapphire-journal-core",

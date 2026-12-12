@@ -512,6 +512,17 @@ pub fn warn_upsert(conn: &Connection, path: &Path) {
     }
 }
 
+/// Log that a write tool could not even open the cache connection, so its
+/// warm-up was skipped entirely.
+///
+/// The same reasoning as [`warn_upsert`]: the write's result is the truth,
+/// so a failure here must not fail the operation either — but an unlogged
+/// skip is the same silent path, one step earlier, so it is logged too.
+/// `op` names the tool's call site for the log line.
+pub fn warn_conn_open(op: &str, e: impl std::fmt::Display) {
+    tracing::warn!(op = op, "cache: failed to open the cache connection after a write; the entry was not warmed: {e}");
+}
+
 /// Drop a removed file's row from the cache after a successful remove.
 ///
 /// Same reasoning as [`warn_upsert`]: the file is gone either way, but a
@@ -772,7 +783,7 @@ mod tests {
 
     use super::*;
     use crate::entry::{Entry, Frontmatter};
-    use std::sync::{Arc, Mutex, OnceLock};
+    use std::sync::{Arc, Mutex};
     use tracing_subscriber::layer::SubscriberExt as _;
 
     fn conn_with_schema() -> Connection {
@@ -942,7 +953,7 @@ mod tests {
     /// warm-up otherwise surfaces as a missing entry in `entry_list` hours
     /// later, with no clue which call dropped it.
     #[test]
-    fn a_failed_warm_up_returns_the_error_it_hit() {
+    fn a_failed_warm_up_is_logged_with_the_path() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("no-frontmatter.md");
         std::fs::write(&path, "hello, no front matter").unwrap();
@@ -1010,22 +1021,22 @@ mod tests {
         }
     }
 
-    /// Install the recording subscriber (once per process — the global
-    /// default can only be set once, and the harness runs tests in parallel,
-    /// so the `OnceLock` both installs it exactly once and publishes the
-    /// sink), run `f`, and return every event's fields.
+    /// Run `f` under a fresh recording subscriber, as *this thread's*
+    /// default, and return every event's fields it collected.
+    ///
+    /// `with_default` is thread-local and scoped to `f`, so two tests
+    /// running in parallel record into separate sinks — no global default,
+    /// no shared sink to `clear()` between one test's event and another's
+    /// read. This works because the helpers under test log on the calling
+    /// thread: `warn_upsert`/`warn_remove` run inline, and an MCP call site
+    /// only fails to open its connection on that same thread.
     fn record(f: impl FnOnce()) -> Vec<Vec<(String, String)>> {
-        static SINK: OnceLock<RecordedEvents> = OnceLock::new();
-        let events = Arc::clone(SINK.get_or_init(|| {
-            let events: RecordedEvents = Arc::new(Mutex::new(Vec::new()));
-            let sink = Arc::clone(&events);
-            let _ = tracing::subscriber::set_global_default(
-                tracing_subscriber::registry().with(Recording { events: sink }),
-            );
-            events
-        }));
-        events.lock().unwrap().clear();
-        f();
+        let events: RecordedEvents = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::registry().with(Recording {
+            events: Arc::clone(&events),
+        });
+        tracing::subscriber::with_default(subscriber, f);
         events.lock().unwrap().clone()
     }
+
 }
