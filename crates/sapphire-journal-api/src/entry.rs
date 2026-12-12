@@ -61,7 +61,7 @@ pub struct Frontmatter<V = serde_json::Value> {
 ///
 /// Conventional `status` values: `open`, `in_progress`, `done`, `cancelled`, `archived`.
 /// Any custom string is also accepted.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TaskMeta<V = serde_json::Value> {
     /// Due date/time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -99,7 +99,7 @@ fn default_task_status() -> String {
 }
 
 /// Event-specific metadata.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EventMeta<V = serde_json::Value> {
     pub start: DateOrTime,
     pub end: DateOrTime,

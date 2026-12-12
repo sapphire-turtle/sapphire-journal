@@ -784,13 +784,20 @@ pub fn create_entry(state: &JournalState, fields: EntryFields) -> Result<PathBuf
     Ok(dest)
 }
 
+/// A post-write notification: which entry files a write touched. The MCP
+/// methods hand their observer in here so `entry modify` can notify only
+/// when the write actually landed (#326).
+pub type WriteObserver = std::sync::Arc<dyn Fn(&[PathBuf]) + Send + Sync>;
+
 // ── update ────────────────────────────────────────────────────────────────────
 
 /// Update the frontmatter of the entry at `path` with non-`None` fields.
 ///
 /// `updated_at` is refreshed automatically by [`write_entry`].
 /// If the title or slug changed, the file is also renamed to match the new
-/// canonical filename.  Returns `Some(new_path)` when renamed, `None` otherwise.
+/// canonical filename.  Returns `Some((new_path, written))` when renamed —
+/// `written` says whether the modify changed content (the rename itself may
+/// still move the file without one) — `None` when nothing was renamed.
 ///
 /// Fails with [`Error::DuplicateTitle`] if another entry already uses the new
 /// title.  Fails with [`Error::EntryNotFound`] / [`Error::EntryNotFoundByTitle`]
@@ -799,7 +806,14 @@ pub fn update_entry(
     path: &Path,
     conn: &Connection,
     fields: EntryFields,
-) -> Result<Option<PathBuf>> {
+    write_observer: Option<&WriteObserver>,
+) -> Result<Option<(PathBuf, bool)>> {
+    // Snapshot what the disk holds and which fields the caller named, before
+    // the fields are applied — `fields_named` moves the fields out of
+    // `fields`, so both must precede them: when the update changes nothing,
+    // the write must leave `updated_at` alone (#326).
+    let disk = disk_entry(path);
+    let named = fields_named(&fields);
     let mut entry = read_entry(path)?;
 
     if let Some(t) = fields.title {
@@ -891,7 +905,120 @@ pub fn update_entry(
         entry.frontmatter.hidden = Some(h);
     }
 
-    fix_entry_mut(&mut entry)
+    // Write only what the caller changed: compare against the snapshot taken
+    // before the fields were applied, skipping the fields the caller named —
+    // a field the caller left alone compares against the disk, one the caller
+    // set is its own change. The task/event sync timestamps are always
+    // skipped: they are the fix's bookkeeping, not the caller's edit, and a
+    // fill-in is picked up by the rename/write path below.
+    let changed = match &disk {
+        Some((disk_fm, disk_body)) => {
+            frontmatter_changed_by_caller(&entry, disk_fm, &named) || entry.body != *disk_body
+        }
+        None => true,
+    };
+    let mut written = false;
+    if changed {
+        entry.frontmatter.updated_at = jiff::Timestamp::now();
+        std::fs::write(&entry.path, render_entry(&entry))?;
+        written = true;
+        // A no-op modify does not notify: the file was not written, so sync
+        // has nothing to propagate (#326).
+        if let Some(observer) = write_observer {
+            observer(std::slice::from_ref(&entry.path));
+        }
+    }
+    let renamed = rename_entry(&mut entry, write_observer)?;
+    Ok(renamed.map(|new_path| (new_path, written)))
+}
+
+/// Which fields the caller named in `fields`, before the fields are moved
+/// out of it.
+struct NamedFields {
+    title: bool,
+    slug: bool,
+    parent: bool,
+    tags: bool,
+    task: bool,
+    event: bool,
+    hidden: bool,
+}
+
+fn fields_named(fields: &EntryFields) -> NamedFields {
+    NamedFields {
+        title: fields.title.is_some(),
+        slug: fields.slug.is_some(),
+        parent: !matches!(fields.parent, UpdateOption::Unchanged),
+        tags: fields.tags.is_some(),
+        task: fields.task_due.is_some()
+            || fields.task_status.is_some()
+            || fields.task_started_at.is_some()
+            || fields.task_closed_at.is_some(),
+        event: fields.event_start.is_some() || fields.event_end.is_some(),
+        hidden: fields.hidden.is_some(),
+    }
+}
+
+/// Whether the caller's update changed anything on disk: for every field the
+/// caller **named**, the new value is compared against the disk snapshot
+/// taken before the fields were applied — a named field is the caller's own
+/// change, so a different value is a change; for every field left alone, the
+/// comparison is skipped entirely. The sync timestamps (`started_at`,
+/// `closed_at`) are always skipped — they are the fix's bookkeeping, not the
+/// caller's edit.
+fn frontmatter_changed_by_caller(
+    entry: &Entry,
+    disk_fm: &Frontmatter,
+    named: &NamedFields,
+) -> bool {
+    let fm = &entry.frontmatter;
+    let mut changed = false;
+    if named.title && fm.title != disk_fm.title {
+        changed = true;
+    }
+    if named.slug && fm.slug != disk_fm.slug {
+        changed = true;
+    }
+    if named.parent && fm.parent_id != disk_fm.parent_id {
+        changed = true;
+    }
+    if named.tags && fm.tags != disk_fm.tags {
+        changed = true;
+    }
+    if named.task && task_sync_differs(&fm.task, &disk_fm.task) {
+        changed = true;
+    }
+    if named.event && event_differs(&fm.event, &disk_fm.event) {
+        changed = true;
+    }
+    if named.hidden && fm.hidden != disk_fm.hidden {
+        changed = true;
+    }
+    changed
+}
+
+/// Compare two task metas ignoring only the two sync timestamps.
+fn task_sync_differs(a: &Option<TaskMeta>, b: &Option<TaskMeta>) -> bool {
+    match (a, b) {
+        (None, None) => false,
+        (Some(x), Some(y)) => {
+            x.status != y.status
+                || x.due != y.due
+                || x.extra != y.extra
+                || (fields_sync_only(&x.started_at, &y.started_at)
+                    && fields_sync_only(&x.closed_at, &y.closed_at))
+        }
+        _ => true,
+    }
+}
+
+fn fields_sync_only(a: &Option<Timestamp>, b: &Option<Timestamp>) -> bool {
+    match (a.as_ref(), b.as_ref()) {
+        (Some(x), Some(y)) => x == y,
+        // One side missing: the field was only ever set on one of them.
+        (Some(_), None) | (None, Some(_)) => false,
+        (None, None) => true,
+    }
 }
 
 // ── helpers ───────────────────────────────────────────────────────────────────
@@ -1016,6 +1143,70 @@ pub fn check_entry(path: &Path) -> Result<Vec<CheckIssue>> {
     Ok(issues)
 }
 
+// ── write-if-changed ────────────────────────────────────────────────────────
+
+/// What the entry's source on disk holds, for the write-if-changed checks:
+/// the parsed frontmatter and the body. `None` when the file does not read
+/// or parse — the write then (re)creates it.
+type DiskEntry = Option<(Frontmatter, String)>;
+
+/// Read and parse the entry at `path` for comparison.
+fn disk_entry(path: &Path) -> DiskEntry {
+    let source = std::fs::read_to_string(path).ok()?;
+    let on_disk = crate::parser::parse_entry(path, &source).ok()?;
+    Some((on_disk.frontmatter, on_disk.body))
+}
+
+/// Whether `candidate` differs from the disk entry in anything other than
+/// `updated_at` — the field every write path refreshes. A file whose
+/// on-disk formatting differs from today's renderer (list indentation,
+/// quoting, key order) parses to the same values and so does not count.
+fn content_differs(candidate: &Entry, disk: &DiskEntry) -> bool {
+    let Some((disk_fm, disk_body)) = disk else {
+        // No readable source on disk: the write below (re)creates it.
+        return true;
+    };
+    let fm = &candidate.frontmatter;
+    fm.id != disk_fm.id
+        || fm.parent_id != disk_fm.parent_id
+        || fm.title != disk_fm.title
+        || fm.slug != disk_fm.slug
+        || fm.created_at != disk_fm.created_at
+        || fm.tags != disk_fm.tags
+        || fm.hidden != disk_fm.hidden
+        || fm.extra != disk_fm.extra
+        || task_differs(&fm.task, &disk_fm.task)
+        || event_differs(&fm.event, &disk_fm.event)
+        || candidate.body != *disk_body
+}
+
+/// Compare two optional task metas through their JSON form, so the metas
+/// compare by value whatever the entry's unknown-field type is.
+fn task_differs(a: &Option<crate::entry::TaskMeta>, b: &Option<crate::entry::TaskMeta>) -> bool {
+    match (a, b) {
+        (None, None) => false,
+        (Some(x), Some(y)) => json_differs(x, y),
+        _ => true,
+    }
+}
+
+/// The same for event metas.
+fn event_differs(a: &Option<crate::entry::EventMeta>, b: &Option<crate::entry::EventMeta>) -> bool {
+    match (a, b) {
+        (None, None) => false,
+        (Some(x), Some(y)) => json_differs(x, y),
+        _ => true,
+    }
+}
+
+/// Serialise both sides and compare the JSON.
+fn json_differs<T: serde::Serialize, U: serde::Serialize>(a: &T, b: &U) -> bool {
+    match (serde_json::to_value(a), serde_json::to_value(b)) {
+        (Ok(x), Ok(y)) => x != y,
+        _ => true,
+    }
+}
+
 // ── fix ───────────────────────────────────────────────────────────────────────
 
 /// If the entry has a task with `in_progress` status and no `started_at`, set it to now.
@@ -1041,13 +1232,52 @@ fn sync_closed_at(entry: &mut Entry) {
 /// Core fix logic on an already-loaded entry: sync `closed_at`, update `updated_at`,
 /// write the file, and rename it if the filename no longer matches the frontmatter.
 ///
-/// Returns `Some(new_path)` if the file was renamed, `None` otherwise.
-fn fix_entry_mut(entry: &mut Entry) -> Result<Option<PathBuf>> {
+/// `updated_at` and the write only happen when something actually changed. The
+/// entry is compared with its on-disk source in parsed form (see [`content_differs`]),
+/// so a save that changes nothing, a `fix` with nothing to sync, and a
+/// renderer-format change on disk leave `updated_at` and the file alone — and
+/// sync does not mark the entry "Updated" on every host. The rename and the
+/// year-directory move still happen regardless: they are idempotent and the
+/// file must end up in canonical shape either way.
+///
+/// Returns `(renamed, (written, fixed))`: `renamed` is `Some(new_path)` when
+/// the file moved; `written` is true when a write changed the file's content,
+/// `fixed` when it was rewritten because it moved. `observer`, when given,
+/// marks each write's path for sync (#326).
+fn fix_entry_mut(
+    entry: &mut Entry,
+    observer: Option<&WriteObserver>,
+) -> Result<(Option<PathBuf>, (bool, bool))> {
+    // Snapshot what the disk holds before the sync helpers touch anything:
+    // a save that changes no content and a fix with nothing to sync must
+    // leave `updated_at` alone (#326). The two sync timestamps are compared
+    // too — a fill-in is a real change and refreshes the stamp.
+    let disk = disk_entry(&entry.path);
     sync_started_at(entry);
     sync_closed_at(entry);
-    entry.frontmatter.updated_at = jiff::Timestamp::now();
-    std::fs::write(&entry.path, render_entry(entry))?;
+    let mut written = false;
+    if content_differs(entry, &disk) {
+        entry.frontmatter.updated_at = jiff::Timestamp::now();
+        std::fs::write(&entry.path, render_entry(entry))?;
+        written = true;
+        if let Some(observer) = observer {
+            observer(std::slice::from_ref(&entry.path));
+        }
+    }
+    let renamed = rename_entry(entry, observer)?;
+    // A rename rewrites the file only when it moved: the content is already
+    // right, the path was not.
+    let fixed = renamed.is_some();
+    if fixed {
+        std::fs::write(&entry.path, render_entry(entry))?;
+    }
+    Ok((renamed, (written, fixed)))
+}
 
+/// Move the entry to its canonical filename and year directory, if either
+/// no longer matches. Returns `Some(new_path)` when the file moved. `observer`,
+/// when given, marks the moved file for sync (#326).
+fn rename_entry(entry: &mut Entry, observer: Option<&WriteObserver>) -> Result<Option<PathBuf>> {
     let expected = entry_filename_from_frontmatter(entry.frontmatter.id, &entry.frontmatter);
     let path = entry.path.clone();
     let current_dir = path.parent().unwrap_or_else(|| Path::new("."));
@@ -1078,17 +1308,31 @@ fn fix_entry_mut(entry: &mut Entry) -> Result<Option<PathBuf>> {
 
     std::fs::create_dir_all(&expected_dir)?;
     std::fs::rename(&path, &new_path)?;
+    if let Some(observer) = observer {
+        observer(std::slice::from_ref(&new_path));
+    }
     Ok(Some(new_path))
 }
 
-/// Normalize an entry: sync `closed_at`, update `updated_at`, and rename the file
-/// to match its frontmatter ID and title/slug.
+/// Normalize an entry: sync `closed_at`, update `updated_at` and rewrite the
+/// file when the content changed, and rename the file to match its
+/// frontmatter ID and title/slug.
 ///
-/// Returns `Some(new_path)` if the file was renamed, `None` if it was already correct.
+/// Returns `(renamed, (written, fixed))`: `renamed` is `Some(new_path)` when
+/// the file moved, `None` when it was already correct; `written` says
+/// whether the content was rewritten (the two sync timestamps count), and
+/// `fixed` whether the rename wrote the file. The pair lets a caller decide
+/// whether anything actually landed — a save whose content was already on
+/// disk and whose fix had nothing to sync is a no-op that must not
+/// re-mark the entry for sync (#326).
+///
 /// Returns `Err` if the file is not a managed entry.
-pub fn fix_entry(path: &Path) -> Result<Option<PathBuf>> {
+pub fn fix_entry(
+    path: &Path,
+    observer: Option<&WriteObserver>,
+) -> Result<(Option<PathBuf>, (bool, bool))> {
     let mut entry = read_entry(path)?;
-    fix_entry_mut(&mut entry)
+    fix_entry_mut(&mut entry, observer)
 }
 
 // ── remove ────────────────────────────────────────────────────────────────────
@@ -1102,7 +1346,7 @@ pub fn remove_entry(path: &Path) -> Result<()> {
 
 /// Build the canonical filename for an entry using the frontmatter slug (if set)
 /// or `slugify(title)` as a fallback.
-pub(crate) fn entry_filename_from_frontmatter(id: GrainId, fm: &Frontmatter) -> String {
+pub fn entry_filename_from_frontmatter(id: GrainId, fm: &Frontmatter) -> String {
     let slug = if !fm.slug.is_empty() {
         fm.slug.clone()
     } else if fm.title.is_empty() {
@@ -1121,6 +1365,7 @@ pub(crate) fn entry_filename_from_frontmatter(id: GrainId, fm: &Frontmatter) -> 
 mod tests {
     use super::*;
     use crate::entry::{EntryHeader, FrontmatterView, TaskMetaView};
+    use crate::parser::write_entry;
 
     fn now() -> jiff::Timestamp {
         Timestamp::now()
@@ -1410,5 +1655,183 @@ mod tests {
         let f = EntryFilter::default();
         assert!(f.matches(&header(None, Some(false), now())).0);
         assert!(f.matches(&header(None, None, now())).0);
+    }
+
+    // ── write-if-changed (#326) ────────────────────────────────────────────
+
+    /// Write a well-formed entry file under `<tmp>/<id>_<slug>.md` and return
+    /// its path. The filename already matches the frontmatter, so a fix does
+    /// not rename it.
+    fn write_entry_file(tmp: &std::path::Path, id: GrainId, title: &str, body: &str) -> PathBuf {
+        // created_at decides the year directory the fix expects, so pin it to
+        // the same year as the directory instead of letting it default.
+        // Any timestamp whose local year is 2026 works for the test.
+        let created = jiff::Timestamp::from_str("2026-01-15T00:00:00Z").unwrap();
+        let frontmatter = Frontmatter {
+            id,
+            parent_id: None,
+            title: title.to_owned(),
+            slug: String::new(),
+            created_at: created,
+            updated_at: created,
+            tags: Vec::new(),
+            task: None,
+            event: None,
+            hidden: None,
+            extra: IndexMap::new(),
+        };
+        let dir = tmp.join("2026");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(entry_filename_from_frontmatter(id, &frontmatter));
+        std::fs::write(
+            &path,
+            render_entry(&crate::entry::Entry {
+                path: path.clone(),
+                frontmatter,
+                body: body.to_owned(),
+            }),
+        )
+        .unwrap();
+        path
+    }
+
+    fn entry_updated_at(path: &Path) -> jiff::Timestamp {
+        read_entry(path).unwrap().frontmatter.updated_at
+    }
+
+    #[test]
+    fn fix_of_an_unchanged_entry_keeps_updated_at() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = write_entry_file(tmp.path(), GrainId::now_unix(), "same", "body");
+        let before = entry_updated_at(&path);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        let (renamed, (written, fixed)) = fix_entry(&path, None).unwrap();
+        assert_eq!(renamed, None, "the filename was already correct");
+        assert_eq!((written, fixed), (false, false), "nothing was written");
+        assert_eq!(
+            entry_updated_at(&path),
+            before,
+            "a fix with nothing to sync must not touch updated_at"
+        );
+    }
+
+    #[test]
+    fn fix_still_renames_an_unchanged_entry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let id = GrainId::now_unix();
+        let path = write_entry_file(tmp.path(), id, "same", "body");
+        let before = entry_updated_at(&path);
+        // Rename the file out from under the entry: the fix must move it back.
+        let misnamed = path.with_file_name(format!("{id}_wrong.md"));
+        std::fs::rename(&path, &misnamed).unwrap();
+        let mut entry = read_entry(&misnamed).unwrap();
+        entry.path = misnamed.clone();
+        let (renamed, (written, fixed)) = fix_entry_mut(&mut entry, None).unwrap();
+        assert_eq!(renamed, Some(path.clone()), "the file must move back");
+        assert_eq!((written, fixed), (false, true), "only the rename wrote");
+        assert!(path.exists());
+        assert_eq!(
+            entry_updated_at(&path),
+            before,
+            "a rename alone is not a content change"
+        );
+    }
+
+    #[test]
+    fn fix_writes_when_the_content_really_changed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = write_entry_file(tmp.path(), GrainId::now_unix(), "changed", "body");
+        let before = entry_updated_at(&path);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        let mut entry = read_entry(&path).unwrap();
+        entry.body = "a different body".to_owned();
+        let (_, (written, fixed)) = fix_entry_mut(&mut entry, None).unwrap();
+        assert_eq!((written, fixed), (true, false), "the content was rewritten");
+        assert!(
+            entry_updated_at(&path) > before,
+            "a real content change must refresh updated_at"
+        );
+    }
+
+    #[test]
+    fn fix_syncs_a_missing_closed_at_and_refreshes_updated_at() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = write_entry_file(tmp.path(), GrainId::now_unix(), "task", "body");
+        // Give the entry a task with a closed status and no closed_at.
+        let mut entry = read_entry(&path).unwrap();
+        entry.frontmatter.task = Some(TaskMeta {
+            status: "done".to_owned(),
+            due: None,
+            started_at: None,
+            closed_at: None,
+            extra: IndexMap::new(),
+        });
+        std::fs::write(&path, render_entry(&entry)).unwrap();
+        let before = entry_updated_at(&path);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        let (renamed, (written, fixed)) = fix_entry(&path, None).unwrap();
+        assert_eq!(renamed, None);
+        assert_eq!((written, fixed), (true, false), "the fill-in was written");
+        assert!(
+            entry_updated_at(&path) > before,
+            "the sync timestamps are a real change: updated_at must refresh"
+        );
+        let entry = read_entry(&path).unwrap();
+        let task = entry.frontmatter.task.unwrap();
+        assert!(task.closed_at.is_some(), "closed_at must be filled in");
+    }
+
+    #[test]
+    fn write_entry_of_an_unchanged_entry_keeps_updated_at() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = write_entry_file(tmp.path(), GrainId::now_unix(), "same", "body");
+        let before = entry_updated_at(&path);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        let mut entry = read_entry(&path).unwrap();
+        write_entry(&mut entry).unwrap();
+        assert_eq!(
+            entry.frontmatter.updated_at, before,
+            "a save that changes nothing must not touch updated_at"
+        );
+        assert_eq!(entry_updated_at(&path), before);
+    }
+
+    #[test]
+    fn write_entry_of_a_changed_entry_refreshes_updated_at() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = write_entry_file(tmp.path(), GrainId::now_unix(), "changed", "body");
+        let before = entry_updated_at(&path);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        let mut entry = read_entry(&path).unwrap();
+        entry.frontmatter.title = "a new title".to_owned();
+        write_entry(&mut entry).unwrap();
+        assert!(entry_updated_at(&path) > before);
+    }
+
+    #[test]
+    fn write_entry_tolerates_a_renderer_format_difference() {
+        // The on-disk file uses the old list indentation; the current renderer
+        // would write `  - x`. Parsed values are equal, so nothing is written
+        // and updated_at stays.
+        let tmp = tempfile::tempdir().unwrap();
+        let id = GrainId::now_unix();
+        let dir = tmp.path().join("2026");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{id}_tags.md"));
+        std::fs::write(
+            &path,
+            format!("---\nid: '{id}'\ntags:\n- rust\n- cli\n---\nbody\n"),
+        )
+        .unwrap();
+        let before = entry_updated_at(&path);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        let mut entry = read_entry(&path).unwrap();
+        write_entry(&mut entry).unwrap();
+        let after_text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            after_text.contains("- rust"),
+            "the file must keep its old formatting: {after_text}"
+        );
+        assert_eq!(entry_updated_at(&path), before);
     }
 }
