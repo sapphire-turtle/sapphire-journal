@@ -1266,7 +1266,8 @@ fn fix_entry_mut(
     }
     let renamed = rename_entry(entry, observer)?;
     // A rename rewrites the file only when it moved: the content is already
-    // right, the path was not.
+    // right, the path was not. `rename_entry` has moved the file and left
+    // `entry.path` at the new location, so this write lands there.
     let fixed = renamed.is_some();
     if fixed {
         std::fs::write(&entry.path, render_entry(entry))?;
@@ -1308,6 +1309,7 @@ fn rename_entry(entry: &mut Entry, observer: Option<&WriteObserver>) -> Result<O
 
     std::fs::create_dir_all(&expected_dir)?;
     std::fs::rename(&path, &new_path)?;
+    entry.path = new_path.clone();
     if let Some(observer) = observer {
         observer(std::slice::from_ref(&new_path));
     }
@@ -1713,6 +1715,28 @@ mod tests {
             before,
             "a fix with nothing to sync must not touch updated_at"
         );
+    }
+
+    /// After a move, `entry.path` must point at the new location: the
+    /// post-rename content write in `fix_entry_mut` targets `entry.path`,
+    /// and without the update it would recreate the file at the old path.
+    #[test]
+    fn rename_moves_the_entry_path_along() {
+        let tmp = tempfile::tempdir().unwrap();
+        let id = GrainId::now_unix();
+        let path = write_entry_file(tmp.path(), id, "move me", "body");
+        let misnamed = path.with_file_name(format!("{id}_wrong.md"));
+        std::fs::rename(&path, &misnamed).unwrap();
+        let mut entry = read_entry(&misnamed).unwrap();
+        entry.path = misnamed.clone();
+        let (renamed, _) = fix_entry_mut(&mut entry, None).unwrap();
+        assert_eq!(renamed, Some(path.clone()), "the file must move back");
+        assert_eq!(
+            entry.path, path,
+            "entry.path must point at the moved location"
+        );
+        assert!(path.exists(), "the file lives at the new path");
+        assert!(!misnamed.exists(), "nothing is left at the old path");
     }
 
     #[test]
