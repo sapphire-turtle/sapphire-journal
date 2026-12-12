@@ -441,8 +441,9 @@ impl JournalMethods {
             let dest = self.with_state(|s| {
                 s.sync()?;
                 let dest = ops::create_entry(s, fields)?;
-                if let Ok(conn) = s.open_conn() {
-                    let _ = cache::upsert_entry_from_path(&conn, &dest);
+                match s.open_conn() {
+                    Ok(conn) => cache::warn_upsert(&conn, &dest),
+                    Err(e) => cache::warn_conn_open("entry_new", e),
                 }
                 Ok(dest)
             })?;
@@ -494,14 +495,14 @@ impl JournalMethods {
                 let renamed = ops::update_entry(&path, &conn, fields)?;
                 let (msg, notify_paths) = match &renamed {
                     Some(new_path) => {
-                        let _ = cache::upsert_entry_from_path(&conn, new_path);
+                        cache::warn_upsert(&conn, new_path);
                         (
                             format!("updated and renamed: {}", new_path.display()),
                             vec![path.clone(), new_path.clone()],
                         )
                     }
                     None => {
-                        let _ = cache::upsert_entry_from_path(&conn, &path);
+                        cache::warn_upsert(&conn, &path);
                         (format!("updated: {}", path.display()), vec![path.clone()])
                     }
                 };
@@ -541,7 +542,7 @@ impl JournalMethods {
                 let renamed = ops::fix_entry(&path)?;
                 // The file may have been edited outside the server (`entry
                 // edit` runs the user's editor on it): refresh its row either way.
-                let _ = cache::upsert_entry_from_path(&conn, renamed.as_deref().unwrap_or(&path));
+                cache::warn_upsert(&conn, renamed.as_deref().unwrap_or(&path));
                 Ok((path, renamed))
             })?;
             match renamed {
@@ -569,7 +570,7 @@ impl JournalMethods {
                 let conn = s.open_conn()?;
                 let path = ops::resolve_entry(&p.entry, &conn)?;
                 ops::remove_entry(&path)?;
-                let _ = cache::remove_from_cache(&conn, &path);
+                cache::warn_remove(&conn, &path);
                 Ok(path)
             })?;
             self.notify_write(std::slice::from_ref(&path));
@@ -658,8 +659,9 @@ impl JournalMethods {
                     None => None,
                 };
                 let path = ops::prepare_new_entry(&s.journal, parent)?;
-                if let Ok(conn) = s.open_conn() {
-                    let _ = cache::upsert_entry_from_path(&conn, &path);
+                match s.open_conn() {
+                    Ok(conn) => cache::warn_upsert(&conn, &path),
+                    Err(e) => cache::warn_conn_open("entry_prepare", e),
                 }
                 Ok(path)
             })?;
@@ -679,8 +681,9 @@ impl JournalMethods {
                 let old_path = entry.path.clone();
                 write_entry(&mut entry)?;
                 let final_path = ops::fix_entry(&entry.path)?.unwrap_or_else(|| entry.path.clone());
-                if let Ok(conn) = s.open_conn() {
-                    let _ = cache::upsert_entry_from_path(&conn, &final_path);
+                match s.open_conn() {
+                    Ok(conn) => cache::warn_upsert(&conn, &final_path),
+                    Err(e) => cache::warn_conn_open("entry_save", e),
                 }
                 Ok((old_path, final_path))
             })?;
@@ -807,6 +810,13 @@ fn human_size(bytes: u64) -> String {
         format!("{bytes} B")
     }
 }
+
+// The recording subscriber lives in its own integration-test target so the
+// core crate can carry the same one: `tests/` targets are not importable
+// across crates, so the file is duplicated there rather than shared.
+#[cfg(test)]
+#[path = "../tests/recording_subscriber.rs"]
+mod recording_subscriber;
 
 #[cfg(test)]
 mod tests {
@@ -945,6 +955,50 @@ mod tests {
         assert_eq!(calls[0].len(), 2, "rename must carry both paths");
         assert_eq!(calls[0][0], old_path, "old path must come first");
         assert_ne!(calls[0][1], old_path, "second path must be the new one");
+    }
+
+    // ── cache warm-up failures must be visible (issue #386) ──────────────────
+
+    #[test]
+    fn a_successful_warm_up_logs_nothing() {
+        let (_journal_dir, methods) = test_methods();
+
+        let events = recording_subscriber::with_recording(|| {
+            // Positive control: a warning logged on this same thread must be
+            // captured. Without it the assertion below could pass vacuously —
+            // an empty recording looks exactly like "nothing warned".
+            tracing::warn!(path = "control.md", "cache: failed to warm an entry");
+            methods
+                .entry_new(new_params("Quiet Warm-up"))
+                .expect("entry_new failed");
+        });
+
+        let captured = events
+            .iter()
+            .filter(|fields| fields.iter().any(|(k, _)| k == "path"))
+            .count();
+        assert!(
+            captured >= 1,
+            "the recording subscriber must capture what this thread logs; got: {events:?}"
+        );
+
+        // Both warn helpers' wordings: a failed warm-up (`warn_upsert`) and a
+        // connection that would not open (`warn_conn_open`).
+        let noise: Vec<&Vec<(String, String)>> = events
+            .iter()
+            .filter(|fields| {
+                fields.iter().any(|(k, _)| k == "path")
+                    && fields
+                        .iter()
+                        .any(|(_, v)| v.contains("failed to warm") || v.contains("was not warmed"))
+            })
+            // …minus the control's own warning, which is expected to be there.
+            .filter(|fields| !fields.iter().any(|(_, v)| v.contains("control.md")))
+            .collect();
+        assert!(
+            noise.is_empty(),
+            "a warm-up that succeeded must not warn; got: {noise:?}"
+        );
     }
 
     #[test]

@@ -20,6 +20,13 @@
 //! Full-text and vector search are not here: the framework's app server indexes
 //! every file of the workspace itself (`workspace.search`).
 //!
+//! # Keeping the cache honest
+//!
+//! Write paths warm the cache after touching a file: the operation itself is
+//! the truth (the file on disk is), so a failed warm-up must not fail the
+//! call — but it is logged, so a stale row can be traced instead of surfacing
+//! as a missing entry hours later.
+//!
 //! The snapshot lives in SQLite rather than in a redb store so that every
 //! process — the app server, a one-shot CLI command, the desktop app — can open
 //! the cache at once. redb takes an exclusive lock on its file.
@@ -272,7 +279,7 @@ pub fn sync_cache(journal: &Journal, conn: &Connection) -> Result<()> {
                 Err(e) => {
                     upsert_stamp(conn, path_str.as_ref(), *mtime)?;
                     conn.execute("DELETE FROM entries WHERE path = ?1", [path_str.as_ref()])?;
-                    eprintln!("warn: {}: {e}", path.display());
+                    tracing::warn!(path = %path.display(), "cache: skipped an unparseable file during sync: {e}");
                 }
             }
         }
@@ -293,7 +300,7 @@ pub fn sync_cache(journal: &Journal, conn: &Connection) -> Result<()> {
         if let Some(title) = dup {
             match dup_policy {
                 DuplicateTitlePolicy::Warn => {
-                    eprintln!("warn: duplicate title detected: `{title}`");
+                    tracing::warn!(title = %title, "cache: duplicate title detected during sync");
                 }
                 DuplicateTitlePolicy::Error => {
                     conn.execute_batch("ROLLBACK")?;
@@ -490,6 +497,45 @@ pub fn upsert_entry_from_path(conn: &Connection, path: &Path) -> Result<()> {
     let path_str = entry.path.to_string_lossy();
     upsert_stamp(conn, path_str.as_ref(), mtime)?;
     upsert_entry(conn, &entry)
+}
+
+/// Warm the cache for one file after a successful write.
+///
+/// The write's result is the truth — the file on disk is — so a failed
+/// warm-up must not fail the operation. But silence is worse than noise: a
+/// missing or stale row otherwise surfaces as a missing entry in `entry_list`
+/// hours later, with no clue it was this call that dropped it. So every
+/// failure is logged with the path it belongs to.
+pub fn warn_upsert(conn: &Connection, path: &Path) {
+    if let Err(e) = upsert_entry_from_path(conn, path) {
+        tracing::warn!(path = %path.display(), "cache: failed to warm an entry after a write; the cache row may be stale or missing: {e}");
+    }
+}
+
+/// Log that a write method could not even open the cache connection, so its
+/// warm-up was skipped entirely.
+///
+/// The same reasoning as [`warn_upsert`]: the write's result is the truth,
+/// so a failure here must not fail the operation either — but an unlogged
+/// skip is the same silent path, one step earlier, so it is logged too.
+/// `op` names the caller's call site for the log line; it is the *method*
+/// name, not necessarily an MCP tool name (`entry_prepare` and `entry_save`
+/// have no tool).
+pub fn warn_conn_open(op: &str, e: impl std::fmt::Display) {
+    tracing::warn!(
+        op = op,
+        "cache: failed to open the cache connection after a write; the entry was not warmed: {e}"
+    );
+}
+
+/// Drop a removed file's row from the cache after a successful remove.
+///
+/// Same reasoning as [`warn_upsert`]: the file is gone either way, but a
+/// leftover row would let `entry_list` keep reporting a removed entry.
+pub fn warn_remove(conn: &Connection, path: &Path) {
+    if let Err(e) = remove_from_cache(conn, path) {
+        tracing::warn!(path = %path.display(), "cache: failed to drop a removed entry's row; the cache may report a stale entry: {e}");
+    }
 }
 
 // ── internals ─────────────────────────────────────────────────────────────────
@@ -730,6 +776,13 @@ fn remove_stamp(conn: &Connection, path: &str) -> Result<()> {
     Ok(())
 }
 
+// The recording subscriber lives in its own integration-test target so the
+// MCP crate can carry the same one: `tests/` targets are not importable
+// across crates, so the file is duplicated there rather than shared.
+#[cfg(test)]
+#[path = "../tests/recording_subscriber.rs"]
+mod recording_subscriber;
+
 #[cfg(test)]
 mod tests {
     //! Regression coverage for `increment_until_free`'s collision check.
@@ -901,6 +954,73 @@ mod tests {
         assert!(
             original_path.exists(),
             "the original entry's file must be untouched"
+        );
+    }
+
+    // ── warm-up failure logging (issue #386) ─────────────────────────────────
+
+    /// The warm-up helpers must log with the path, never swallow: a failed
+    /// warm-up otherwise surfaces as a missing entry in `entry_list` hours
+    /// later, with no clue which call dropped it.
+    #[test]
+    fn a_failed_warm_up_is_logged_with_the_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("no-frontmatter.md");
+        std::fs::write(&path, "hello, no front matter").unwrap();
+
+        // No schema applied. This particular file fails even earlier, at
+        // `read_entry` ("missing front matter"), so nothing reaches SQL — the
+        // warm-up fails either way, and the point is that the failure is
+        // logged rather than dropped.
+        let conn = Connection::open_in_memory().unwrap();
+        let events = recording_subscriber::with_recording(|| warn_upsert(&conn, &path));
+
+        assert!(
+            events.iter().any(|fields| fields
+                .iter()
+                .any(|(k, v)| k == "path" && v.contains("no-frontmatter.md"))),
+            "a failed warm-up must log a warning carrying the path; got: {events:?}"
+        );
+    }
+
+    #[test]
+    fn a_failed_warm_up_remove_is_logged_with_the_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("gone.md");
+        std::fs::write(&path, "hello").unwrap();
+
+        let conn = Connection::open_in_memory().unwrap(); // no schema applied
+        let events = recording_subscriber::with_recording(|| warn_remove(&conn, &path));
+
+        assert!(
+            events.iter().any(|fields| fields
+                .iter()
+                .any(|(k, v)| k == "path" && v.contains("gone.md"))),
+            "a failed cache drop must log a warning carrying the path; got: {events:?}"
+        );
+    }
+
+    /// A call site that cannot even open the cache connection must say so,
+    /// and name itself: this is the failure one step before the warm-up runs,
+    /// and without the log line the skip is indistinguishable from a cache
+    /// that was simply never warmed.
+    #[test]
+    fn a_failed_connection_open_is_logged_with_its_call_site() {
+        let events = recording_subscriber::with_recording(|| {
+            warn_conn_open("entry_new", "no such directory");
+        });
+
+        assert!(
+            events.iter().any(|fields| fields
+                .iter()
+                .any(|(k, v)| k == "op" && v.contains("entry_new"))),
+            "a failed connection open must log a warning naming its call site; got: {events:?}"
+        );
+        assert!(
+            events.iter().any(|fields| fields
+                .iter()
+                .any(|(_, v)| v.contains("failed to open the cache connection"))),
+            "the warning must say the cache connection would not open; got: {events:?}"
         );
     }
 }
