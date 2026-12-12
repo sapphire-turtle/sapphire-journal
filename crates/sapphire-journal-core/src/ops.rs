@@ -673,7 +673,11 @@ pub struct EntryFields {
 /// - [`Error::EntryAlreadyExists`] if the destination file already exists on disk.
 /// - [`Error::EntryNotFound`] / [`Error::EntryNotFoundByTitle`] if `fields.parent`
 ///   cannot be resolved.
-pub fn create_entry(state: &JournalState, fields: EntryFields) -> Result<PathBuf> {
+pub fn create_entry(
+    state: &JournalState,
+    fields: EntryFields,
+    observer: Option<&WriteObserver>,
+) -> Result<PathBuf> {
     let journal = &state.journal;
     let conn = state.open_conn()?;
     let id = GrainId::now_unix();
@@ -781,13 +785,31 @@ pub fn create_entry(state: &JournalState, fields: EntryFields) -> Result<PathBuf
 
     std::fs::create_dir_all(dest.parent().unwrap())?;
     std::fs::write(&dest, render_entry(&entry))?;
+    if let Some(observer) = observer {
+        observer(std::slice::from_ref(&dest));
+    }
     Ok(dest)
 }
 
 /// A post-write notification: which entry files a write touched. The MCP
-/// methods hand their observer in here so `entry modify` can notify only
-/// when the write actually landed (#326).
+/// methods hand their observer to the core write paths so each write path
+/// notifies only when its write actually landed (#326); every write in one
+/// operation arrives in the same call.
 pub type WriteObserver = std::sync::Arc<dyn Fn(&[PathBuf]) + Send + Sync>;
+
+/// Write an [`Entry`] back to its source file, updating `updated_at` first,
+/// with the write signal: returns whether the file was rewritten. A save
+/// whose content already matches the disk writes nothing (#326), so the
+/// caller can tell "the file landed" from "nothing happened".
+///
+pub fn write_entry_checked(entry: &mut Entry) -> Result<bool> {
+    if !content_differs(entry, &disk_entry(&entry.path)) {
+        return Ok(false);
+    }
+    entry.frontmatter.updated_at = jiff::Timestamp::now();
+    std::fs::write(&entry.path, render_entry(entry))?;
+    Ok(true)
+}
 
 // ── update ────────────────────────────────────────────────────────────────────
 
@@ -806,7 +828,7 @@ pub fn update_entry(
     path: &Path,
     conn: &Connection,
     fields: EntryFields,
-    write_observer: Option<&WriteObserver>,
+    observer: Option<&WriteObserver>,
 ) -> Result<Option<(PathBuf, bool)>> {
     // Snapshot what the disk holds and which fields the caller named, before
     // the fields are applied — `fields_named` moves the fields out of
@@ -922,11 +944,11 @@ pub fn update_entry(
         entry.frontmatter.updated_at = jiff::Timestamp::now();
         std::fs::write(&entry.path, render_entry(&entry))?;
         written = true;
-        if let Some(observer) = write_observer {
+        if let Some(observer) = observer {
             observer(std::slice::from_ref(&entry.path));
         }
     }
-    let renamed = rename_entry(&mut entry, write_observer)?;
+    let renamed = rename_entry(&mut entry, observer)?;
     Ok(renamed.map(|new_path| (new_path, written)))
 }
 
@@ -1047,7 +1069,11 @@ pub fn resolve_parent_id(conn: &Connection, parent: Option<&EntryRef>) -> Result
 /// and then call [`fix_entry`] to rename the file once the user has set a title.
 ///
 /// When `parent_id` is `Some`, the `parent_id` field is included in the frontmatter.
-pub fn prepare_new_entry(journal: &Journal, parent_id: Option<GrainId>) -> Result<PathBuf> {
+pub fn prepare_new_entry(
+    journal: &Journal,
+    parent_id: Option<GrainId>,
+    observer: Option<&WriteObserver>,
+) -> Result<PathBuf> {
     let id = GrainId::now_unix();
     let year = sapphire_journal_api::time::local(jiff::Timestamp::now()).year();
     let now = jiff::Timestamp::now();
@@ -1082,6 +1108,9 @@ pub fn prepare_new_entry(journal: &Journal, parent_id: Option<GrainId>) -> Resul
     );
 
     std::fs::write(&path, template)?;
+    if let Some(observer) = observer {
+        observer(std::slice::from_ref(&path));
+    }
     Ok(path)
 }
 
@@ -1313,7 +1342,9 @@ fn rename_entry(entry: &mut Entry, observer: Option<&WriteObserver>) -> Result<O
     std::fs::rename(&path, &new_path)?;
     entry.path = new_path.clone();
     if let Some(observer) = observer {
-        observer(std::slice::from_ref(&new_path));
+        // One call is one batch: the old and the new path together, so a
+        // syncing receiver never briefly loses the entry (#326).
+        observer(&[path, new_path.clone()]);
     }
     Ok(Some(new_path))
 }
@@ -1341,9 +1372,14 @@ pub fn fix_entry(
 
 // ── remove ────────────────────────────────────────────────────────────────────
 
-/// Delete an entry file from disk.
-pub fn remove_entry(path: &Path) -> Result<()> {
-    std::fs::remove_file(path).map_err(Error::Io)
+/// Delete an entry file from disk. `observer`, when given, marks the
+/// removed path for sync (#326).
+pub fn remove_entry(path: &Path, observer: Option<&WriteObserver>) -> Result<()> {
+    std::fs::remove_file(path).map_err(Error::Io)?;
+    if let Some(observer) = observer {
+        observer(std::slice::from_ref(&path.to_path_buf()));
+    }
+    Ok(())
 }
 
 // ── internal helpers ──────────────────────────────────────────────────────────
@@ -1512,6 +1548,7 @@ mod tests {
                 task_due: Some(DateOrTime::Date(day(20))),
                 ..Default::default()
             },
+            None,
         )
         .unwrap();
         let text = std::fs::read_to_string(path).unwrap();

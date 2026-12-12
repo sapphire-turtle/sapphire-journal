@@ -34,6 +34,9 @@ pub fn render_entry(entry: &Entry) -> String {
 /// a whole-entry save that changed nothing does not mark the entry updated or
 /// propagate it through sync. A file the renderer formats differently still
 /// counts as unchanged: the comparison is on parsed values, not rendered text.
+///
+/// The observer-carrying twin is [`crate::ops::write_entry_checked`], used by
+/// the save path that must report whether the write landed (#326).
 pub fn write_entry(entry: &mut Entry) -> Result<()> {
     if !same_as_disk(entry) {
         entry.frontmatter.updated_at = jiff::Timestamp::now();

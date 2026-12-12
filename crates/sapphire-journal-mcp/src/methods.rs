@@ -29,7 +29,7 @@ use sapphire_journal_core::{
     entry::Value,
     journal::Journal,
     ops::{self, EntryFields, EntryListItem, UpdateOption},
-    parser::{read_entry, write_entry},
+    parser::read_entry,
     text_input::{fields as core_fields, filter as core_filter},
     user_config::UserConfig,
 };
@@ -242,11 +242,9 @@ impl JournalMethods {
         self
     }
 
-    /// Notify the observer of the affected paths. A no-op when none is set.
-    fn notify_write(&self, paths: &[PathBuf]) {
-        if let Some(observer) = &self.write_observer {
-            observer(paths);
-        }
+    /// The observer, when the router was registered with one.
+    fn observer(&self) -> Option<&ops::WriteObserver> {
+        self.write_observer.as_ref()
     }
 
     /// Take the journal lock, recovering it if an earlier panic poisoned it.
@@ -440,13 +438,13 @@ impl JournalMethods {
             };
             let dest = self.with_state(|s| {
                 s.sync()?;
-                let dest = ops::create_entry(s, fields)?;
+                // The core path notifies through the observer (#326).
+                let dest = ops::create_entry(s, fields, self.observer())?;
                 if let Ok(conn) = s.open_conn() {
                     let _ = cache::upsert_entry_from_path(&conn, &dest);
                 }
                 Ok(dest)
             })?;
-            self.notify_write(std::slice::from_ref(&dest));
             Ok(format!("created: {}", dest.display()))
         })()
         .map_err(|e| e.to_string())
@@ -494,8 +492,7 @@ impl JournalMethods {
                 // update_entry notifies through the observer itself: a modify
                 // that changes nothing writes no file and must not re-mark
                 // the entry for sync (#326).
-                let renamed =
-                    ops::update_entry(&path, &conn, fields, self.write_observer.as_ref())?;
+                let renamed = ops::update_entry(&path, &conn, fields, self.observer())?;
                 let msg = match &renamed {
                     Some((new_path, _written)) => {
                         let _ = cache::upsert_entry_from_path(&conn, new_path);
@@ -543,7 +540,7 @@ impl JournalMethods {
             let (path, renamed) = self.with_state(|s| {
                 let conn = s.open_conn()?;
                 let path = ops::resolve_entry(&p.entry, &conn)?;
-                let (new_path, (_written, _fixed)) = ops::fix_entry(&path, None)?;
+                let (new_path, (_written, _fixed)) = ops::fix_entry(&path, self.observer())?;
                 // The file may have been edited outside the server (`entry
                 // edit` runs the user's editor on it): refresh its row either way.
                 let _ = cache::upsert_entry_from_path(&conn, new_path.as_deref().unwrap_or(&path));
@@ -553,9 +550,6 @@ impl JournalMethods {
                 Some(new_path) => {
                     // fix_entry notified through its observer: the write (if
                     // any) and the rename path.
-                    if new_path != path {
-                        self.notify_write(&[path.clone(), new_path.clone()]);
-                    }
                     Ok(format!(
                         "renamed: {} → {}",
                         path.file_name().unwrap_or_default().to_string_lossy(),
@@ -574,11 +568,11 @@ impl JournalMethods {
                 s.sync()?;
                 let conn = s.open_conn()?;
                 let path = ops::resolve_entry(&p.entry, &conn)?;
-                ops::remove_entry(&path)?;
+                // The core path notifies through the observer (#326).
+                ops::remove_entry(&path, self.observer())?;
                 let _ = cache::remove_from_cache(&conn, &path);
                 Ok(path)
             })?;
-            self.notify_write(std::slice::from_ref(&path));
             Ok(format!("removed: {}", path.display()))
         })()
         .map_err(|e| e.to_string())
@@ -663,13 +657,12 @@ impl JournalMethods {
                     }
                     None => None,
                 };
-                let path = ops::prepare_new_entry(&s.journal, parent)?;
+                let path = ops::prepare_new_entry(&s.journal, parent, self.observer())?;
                 if let Ok(conn) = s.open_conn() {
                     let _ = cache::upsert_entry_from_path(&conn, &path);
                 }
                 Ok(path)
             })?;
-            self.notify_write(std::slice::from_ref(&path));
             Ok(path.display().to_string())
         })()
         .map_err(|e| e.to_string())
@@ -680,26 +673,18 @@ impl JournalMethods {
     pub fn entry_save(&self, p: EntrySaveParams<Value>) -> Result<String, String> {
         (|| -> anyhow::Result<String> {
             let mut entry = p.entry;
-            let (old_path, final_path) = self.with_state(|s| {
+            let final_path = self.with_state(|s| {
                 ensure_inside(&s.journal, &entry.path)?;
-                let old_path = entry.path.clone();
-                write_entry(&mut entry)?;
-                // The observer rides on the fix itself: every notification
-                // comes from a write or a rename that actually landed, so a
-                // save whose content was already on disk and whose fix had
-                // nothing to sync is a no-op that does not re-mark the entry
-                // for sync (#326).
-                let (final_path_opt, (_, _)) =
-                    ops::fix_entry(&entry.path, self.write_observer.as_ref())?;
+                let written = ops::write_entry_checked(&mut entry)?;
+                // The observer rides on the fix: every notification comes
+                // from a write or a rename that actually landed. A save
+                // whose content was already on disk and whose fix had
+                // nothing to sync is a no-op that notifies nothing (#326).
+                let (final_path_opt, _) = ops::fix_entry(&entry.path, self.observer())?;
                 let final_path = final_path_opt.unwrap_or_else(|| entry.path.clone());
-                // The old path's notification trails: `write_entry` already
-                // wrote the file in place, and the fix notified the final
-                // path (the same one when nothing moved).
-                Ok((old_path, final_path))
+                let _ = written;
+                Ok(final_path)
             })?;
-            if old_path != final_path {
-                self.notify_write(&[old_path.clone(), final_path.clone()]);
-            }
             Ok(final_path.display().to_string())
         })()
         .map_err(|e| e.to_string())
@@ -956,24 +941,28 @@ mod tests {
         assert_eq!(
             calls.len(),
             2,
-            "a retitle writes the file, then moves it: two notifications"
+            "a retitle writes the file, then moves it: write batch, then the rename batch"
         );
         assert_eq!(
             calls[0],
             vec![old_path.clone()],
             "the write notifies the entry's path"
         );
-        assert_eq!(calls[1].len(), 1, "the rename notifies its own new path");
         assert_eq!(
-            calls[1][0].with_file_name(""),
+            calls[1],
+            vec![old_path.clone(), calls[1][1].clone()],
+            "the rename batch carries old and new"
+        );
+        assert_eq!(
+            calls[1][1].with_file_name(""),
             old_path.with_file_name(""),
             "the rename stays in the same directory"
         );
-        assert_ne!(calls[1][0], old_path, "and the file moved");
+        assert_ne!(calls[1][1], old_path, "and the file moved");
         assert!(
-            calls[1][0].to_string_lossy().contains("renamed_title.md"),
+            calls[1][1].to_string_lossy().contains("renamed_title.md"),
             "the new filename carries the new slug: {:?}",
-            calls[1][0]
+            calls[1][1]
         );
     }
 
@@ -1110,8 +1099,8 @@ mod tests {
         let calls = observed.lock().unwrap();
         assert_eq!(
             *calls,
-            vec![vec![renamed.clone()], vec![path.clone(), renamed]],
-            "the fix notifies the written path; the rename trails old + new"
+            vec![vec![path.clone(), renamed]],
+            "the write and the rename merge into one batch: the old and the new path"
         );
     }
 
