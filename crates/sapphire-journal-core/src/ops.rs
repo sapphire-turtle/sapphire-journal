@@ -922,8 +922,6 @@ pub fn update_entry(
         entry.frontmatter.updated_at = jiff::Timestamp::now();
         std::fs::write(&entry.path, render_entry(&entry))?;
         written = true;
-        // A no-op modify does not notify: the file was not written, so sync
-        // has nothing to propagate (#326).
         if let Some(observer) = write_observer {
             observer(std::slice::from_ref(&entry.path));
         }
@@ -1372,7 +1370,6 @@ mod tests {
     use super::*;
     use crate::entry::{EntryHeader, FrontmatterView, TaskMetaView};
     use crate::parser::write_entry;
-    use std::sync::{Arc, Mutex};
 
     fn now() -> jiff::Timestamp {
         Timestamp::now()
@@ -1667,35 +1664,64 @@ mod tests {
     // ── write-if-changed (#326) ────────────────────────────────────────────
 
     /// Write a well-formed entry file under `<tmp>/<id>_<slug>.md` and return
-    /// An entry whose only defect is a filename that no longer matches its
-    /// frontmatter, plus the observer that saw each write.
-    fn renamed_entry_with_observer() -> (
-        tempfile::TempDir,
-        Entry,
-        std::path::PathBuf,
-        std::sync::Arc<std::sync::Mutex<Vec<std::path::PathBuf>>>,
-    ) {
-        let tmp = tempfile::tempdir().unwrap();
-        let id = GrainId::now_unix();
-        let wrong_dir = tmp.path().join("2026").join("07");
-        std::fs::create_dir_all(&wrong_dir).unwrap();
-        let misnamed = wrong_dir.join(format!("{}-old-slug.md", id.to_string()));
-        let entry = entry(id, "Keep me");
-        write_entry_file(tmp.path(), id, "Keep me", "body");
-        std::fs::rename(misnamed.clone(), misnamed.parent().unwrap().join(
-            misnamed.file_name().unwrap()
-        ));
-        let mut entry = read_entry(&misnamed).unwrap();
-        entry.path = misnamed.clone();
-        let calls: std::sync::Arc<std::sync::Mutex<Vec<std::path::PathBuf>>> =
-            std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let observer: WriteObserver = {
-            let calls = std::sync::Arc::clone(&calls);
-            std::sync::Arc::new(move |path: &std::path::Path| {
-                calls.lock().unwrap().push(path.to_path_buf());
-            })
+    /// its path. The filename already matches the frontmatter, so a fix does
+    /// not rename it.
+    fn write_entry_file(tmp: &std::path::Path, id: GrainId, title: &str, body: &str) -> PathBuf {
+        // created_at decides the year directory the fix expects, so pin it to
+        // the same year as the directory instead of letting it default.
+        // Any timestamp whose local year is 2026 works for the test.
+        let created = jiff::Timestamp::from_str("2026-01-15T00:00:00Z").unwrap();
+        let frontmatter = Frontmatter {
+            id,
+            parent_id: None,
+            title: title.to_owned(),
+            slug: String::new(),
+            created_at: created,
+            updated_at: created,
+            tags: Vec::new(),
+            task: None,
+            event: None,
+            hidden: None,
+            extra: IndexMap::new(),
         };
-        (tmp, entry, misnamed, calls)
+        let dir = tmp.join("2026");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(entry_filename_from_frontmatter(id, &frontmatter));
+        // Write today's rendering under a temp name, then rename to the
+        // canonical name: the write path is exercised end to end, and the
+        // file lands where `rename_entry` expects it to stay.
+        let scratch = dir.join(format!("{id}.scratch.md"));
+        std::fs::write(
+            &scratch,
+            render_entry(&crate::entry::Entry {
+                path: scratch.clone(),
+                frontmatter,
+                body: body.to_owned(),
+            }),
+        )
+        .unwrap();
+        std::fs::rename(&scratch, &path).unwrap();
+        path
+    }
+
+    fn entry_updated_at(path: &Path) -> jiff::Timestamp {
+        read_entry(path).unwrap().frontmatter.updated_at
+    }
+
+    #[test]
+    fn fix_of_an_unchanged_entry_keeps_updated_at() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = write_entry_file(tmp.path(), GrainId::now_unix(), "same", "body");
+        let before = entry_updated_at(&path);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        let (renamed, (written, fixed)) = fix_entry(&path, None).unwrap();
+        assert_eq!(renamed, None, "the filename was already correct");
+        assert_eq!((written, fixed), (false, false), "nothing was written");
+        assert_eq!(
+            entry_updated_at(&path),
+            before,
+            "a fix with nothing to sync must not touch updated_at"
+        );
     }
 
     /// After a move, `entry.path` must point at the new location: the
@@ -1725,42 +1751,40 @@ mod tests {
     /// observed paths, so a test can drive a follow-up call on the moved file
     /// and compare it against what the fix reported.
     ///
-    /// The `entry` handle's own path still points at the file as it was
-    /// *created* — `fix_entry` rewrites the file on disk and reports the
-    /// moved path, but nothing hands the moved path back to the handle. A
-    /// `fix_entry_mut` call therefore writes the entry under its pre-move
-    /// name and re-reports the move, so a second call observes the old path
-    /// and then the new one. That is the handle's state, not the fix's
-    /// bookkeeping, and a caller holding the path the fix reported does not
-    /// see it.
-    fn renamed_entry_with_observer(
-    ) -> (tempfile::TempDir, Entry, std::path::PathBuf, std::sync::Arc<std::sync::Mutex<Vec<Vec<PathBuf>>>>) {
+    /// `rename_entry` updates `entry.path` as it moves the file, so the
+    /// handle follows the reported move: after the helper's first fix the
+    /// entry sits back at the canonical `2026/` path, and a second call on
+    /// the same handle is a no-op that can be compared against the first.
+    fn renamed_entry_with_observer() -> (
+        tempfile::TempDir,
+        Entry,
+        std::path::PathBuf,
+        std::sync::Arc<std::sync::Mutex<Vec<Vec<PathBuf>>>>,
+    ) {
         let tmp = tempfile::tempdir().unwrap();
         let id = GrainId::now_unix();
         let path = write_entry_file(tmp.path(), id, "keep", "body");
         let mut entry = read_entry(&path).unwrap();
 
         // Off-canonical: wrong directory, right filename. `rename_entry`
-        // computes the same canonical name twice, so the first move's report
-        // is a real change a second call can be compared against.
-        let wrong_dir = tmp.path().join("stray");
-        std::fs::create_dir_all(&wrong_dir).unwrap();
-        let moved = wrong_dir.join(path.file_name().unwrap());
-        std::fs::rename(&path, &moved).unwrap();
-        entry.path = moved.clone();
+        // keeps the current directory for non-year dirs, so the canonical
+        // target is the same filename under `stray/`.
+        let misnamed = path.with_file_name(format!("{id}_wrong.md"));
+        std::fs::rename(&path, &misnamed).unwrap();
+        entry.path = misnamed.clone();
 
         let calls: std::sync::Arc<std::sync::Mutex<Vec<Vec<PathBuf>>>> =
             std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let observed = calls.clone();
-        let observer: WriteObserver =
-            std::sync::Arc::new(move |paths: &[std::path::PathBuf]| {
-                observed
-                    .lock()
-                    .unwrap()
-                    .push(paths.to_vec());
-            });
+        let observer: WriteObserver = std::sync::Arc::new(move |paths: &[std::path::PathBuf]| {
+            observed.lock().unwrap().push(paths.to_vec());
+        });
         let (renamed, _) = fix_entry_mut(&mut entry, Some(&observer)).unwrap();
-        assert_eq!(renamed, Some(path.clone()));
+        assert_eq!(
+            renamed,
+            Some(path.clone()),
+            "the fix moves the file back to 2026/"
+        );
         assert_eq!(entry.path, path, "the handle follows the reported move");
         (tmp, entry, path, calls)
     }
@@ -1770,12 +1794,7 @@ mod tests {
     /// neither writes nor notifies again.
     #[test]
     fn a_second_fix_after_a_rename_notifies_nothing() {
-        let (
-            _dir,
-            entry,
-            path,
-            calls,
-        ) = renamed_entry_with_observer();
+        let (_dir, mut entry, path, calls) = renamed_entry_with_observer();
 
         assert_eq!(
             calls.lock().unwrap().len(),
@@ -1786,30 +1805,28 @@ mod tests {
         calls.lock().unwrap().clear();
 
         let before = entry_updated_at(&path);
-        let (renamed, written) = fix_entry_mut(&mut entry, None).unwrap();
+        let (renamed, (written, fixed)) = fix_entry_mut(&mut entry, None).unwrap();
         assert_eq!(renamed, None, "the entry is already in canonical shape");
-        assert_eq!(written, false);
-        assert!(
-            !path.exists() || path == entry.path,
-            "the second call must not rewrite a file under a stale name"
-        );
+        assert_eq!((written, fixed), (false, false));
         assert_eq!(
             entry_updated_at(&path),
             before,
-            "a no-op fix must not re-mark the entry for sync"
+            "a no-op fix on the moved file must not re-mark it for sync"
+        );
+        assert_eq!(
+            calls.lock().unwrap().len(),
+            0,
+            "the second fix notified nothing: {:?}",
+            calls.lock().unwrap()
         );
     }
 
-    /// The two calls above through the same handle: the entry is written once
-    /// and observed once.
+    /// A no-op modify on the canonical path neither renames, writes nor
+    /// notifies: the file is already where it belongs and its content is
+    /// already on disk (#326).
     #[test]
-    fn update_entry_after_a_fix_rename_notifies_the_moved_path_once() {
-        let (
-            _dir,
-            mut entry,
-            path,
-            calls,
-        ) = renamed_entry_with_observer();
+    fn update_entry_of_an_unchanged_entry_notifies_nothing() {
+        let (_dir, mut _entry, path, calls) = renamed_entry_with_observer();
 
         let before = entry_updated_at(&path);
         let fields = EntryFields {
@@ -1826,8 +1843,18 @@ mod tests {
             event_end: None,
             hidden: None,
         };
-        let renamed = update_entry(&path, &noop_conn(), fields, None).unwrap();
-        assert!(renamed.is_none(), "the file is already where it belongs");
+        // A fresh in-memory connection stands in for the cache's: the entry
+        // titles are unique, so no duplicate-title check fires.
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        // Same observer the helper built, passed through explicitly.
+        let observer: WriteObserver = {
+            let calls = calls.clone();
+            std::sync::Arc::new(move |paths: &[std::path::PathBuf]| {
+                calls.lock().unwrap().push(paths.to_vec());
+            })
+        };
+        let renamed = update_entry(&path, &conn, fields, Some(&observer)).unwrap();
+        assert_eq!(renamed, None, "the file is already where it belongs");
         assert!(
             path.exists(),
             "the entry must still exist at the moved path"
@@ -1835,7 +1862,39 @@ mod tests {
         assert_eq!(
             entry_updated_at(&path),
             before,
-            "a no-op update on the moved file must not re-mark it for sync"
+            "a no-op update must not re-mark it for sync"
+        );
+        // The helper's fix already notified once, for the move itself; the
+        // no-op update must add nothing on top of that.
+        assert_eq!(
+            calls.lock().unwrap().len(),
+            1,
+            "only the helper's fix notified: {:?}",
+            calls.lock().unwrap()
+        );
+    }
+
+    /// A fix whose only defect is the path still moves the file back, and a
+    /// rename alone is not a content change: `updated_at` stays (#326).
+    #[test]
+    fn fix_still_renames_an_unchanged_entry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let id = GrainId::now_unix();
+        let path = write_entry_file(tmp.path(), id, "same", "body");
+        let before = entry_updated_at(&path);
+        // Rename the file out from under the entry: the fix must move it back.
+        let misnamed = path.with_file_name(format!("{id}_wrong.md"));
+        std::fs::rename(&path, &misnamed).unwrap();
+        let mut entry = read_entry(&misnamed).unwrap();
+        entry.path = misnamed.clone();
+        let (renamed, (written, fixed)) = fix_entry_mut(&mut entry, None).unwrap();
+        assert_eq!(renamed, Some(path.clone()), "the file must move back");
+        assert_eq!((written, fixed), (false, true), "only the path moved");
+        assert!(path.exists());
+        assert_eq!(
+            entry_updated_at(&path),
+            before,
+            "a rename alone is not a content change"
         );
     }
 
