@@ -811,14 +811,17 @@ fn human_size(bytes: u64) -> String {
     }
 }
 
+// The recording subscriber lives in its own integration-test target so the
+// core crate can carry the same one: `tests/` targets are not importable
+// across crates, so the file is duplicated there rather than shared.
+#[cfg(test)]
+#[path = "../tests/recording_subscriber.rs"]
+mod recording_subscriber;
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use sapphire_journal_api::EntryRef;
-    use tracing::Subscriber;
-    use tracing_subscriber::layer::Context;
-    use tracing_subscriber::layer::SubscriberExt as _;
-    use tracing_subscriber::registry::LookupSpan;
 
     /// A throwaway journal under a fresh `TempDir`, and methods over it. Hold
     /// onto the `TempDir` for the test's duration: dropping it removes the
@@ -956,56 +959,11 @@ mod tests {
 
     // ── cache warm-up failures must be visible (issue #386) ──────────────────
 
-    /// One recorded event's fields, as (field name, rendered value) pairs.
-    type RecordedEvents = Arc<Mutex<Vec<Vec<(String, String)>>>>;
-
-    /// A `tracing` subscriber that records every event's fields.
-    #[derive(Clone, Default)]
-    struct Recording {
-        events: RecordedEvents,
-    }
-
-    impl<S: Subscriber + for<'a> LookupSpan<'a>> tracing_subscriber::layer::Layer<S> for Recording {
-        fn on_event(&self, event: &tracing::Event<'_>, _ctx: Context<'_, S>) {
-            struct Fields(Vec<(String, String)>);
-            impl tracing::field::Visit for Fields {
-                fn record_debug(
-                    &mut self,
-                    field: &tracing::field::Field,
-                    value: &dyn std::fmt::Debug,
-                ) {
-                    self.0
-                        .push((field.name().to_owned(), format!("{:?}", value)));
-                }
-            }
-            let mut fields = Fields(Vec::new());
-            event.record(&mut fields);
-            self.events.lock().unwrap().push(fields.0);
-        }
-    }
-
-    /// Run `f` under a fresh recording subscriber, as *this thread's*
-    /// default, and return every event's fields it collected.
-    ///
-    /// `with_default` is thread-local and scoped to `f`, so two tests
-    /// running in parallel record into separate sinks — no global default,
-    /// no shared sink to `clear()` between one test's event and another's
-    /// read. The MCP call sites warn from the calling thread, so a
-    /// connection that fails to open there is caught by this too.
-    fn with_recording(f: impl FnOnce()) -> Vec<Vec<(String, String)>> {
-        let events: RecordedEvents = Arc::new(Mutex::new(Vec::new()));
-        let subscriber = tracing_subscriber::registry().with(Recording {
-            events: Arc::clone(&events),
-        });
-        tracing::subscriber::with_default(subscriber, f);
-        events.lock().unwrap().clone()
-    }
-
     #[test]
     fn a_successful_warm_up_logs_nothing() {
         let (_journal_dir, methods) = test_methods();
 
-        let events = with_recording(|| {
+        let events = recording_subscriber::with_recording(|| {
             methods
                 .entry_new(new_params("Quiet Warm-up"))
                 .expect("entry_new failed");

@@ -774,6 +774,13 @@ fn remove_stamp(conn: &Connection, path: &str) -> Result<()> {
     Ok(())
 }
 
+// The recording subscriber lives in its own integration-test target so the
+// MCP crate can carry the same one: `tests/` targets are not importable
+// across crates, so the file is duplicated there rather than shared.
+#[cfg(test)]
+#[path = "../tests/recording_subscriber.rs"]
+mod recording_subscriber;
+
 #[cfg(test)]
 mod tests {
     //! Regression coverage for `increment_until_free`'s collision check.
@@ -786,8 +793,6 @@ mod tests {
 
     use super::*;
     use crate::entry::{Entry, Frontmatter};
-    use std::sync::{Arc, Mutex};
-    use tracing_subscriber::layer::SubscriberExt as _;
 
     fn conn_with_schema() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
@@ -963,7 +968,7 @@ mod tests {
 
         // No schema applied: every statement the warm-up runs fails.
         let conn = Connection::open_in_memory().unwrap();
-        let events = record(|| warn_upsert(&conn, &path));
+        let events = recording_subscriber::with_recording(|| warn_upsert(&conn, &path));
 
         assert!(
             events.iter().any(|fields| fields
@@ -980,7 +985,7 @@ mod tests {
         std::fs::write(&path, "hello").unwrap();
 
         let conn = Connection::open_in_memory().unwrap(); // no schema applied
-        let events = record(|| warn_remove(&conn, &path));
+        let events = recording_subscriber::with_recording(|| warn_remove(&conn, &path));
 
         assert!(
             events.iter().any(|fields| fields
@@ -988,57 +993,5 @@ mod tests {
                 .any(|(k, v)| k == "path" && v.contains("gone.md"))),
             "a failed cache drop must log a warning carrying the path; got: {events:?}"
         );
-    }
-
-    /// One recorded event's fields, as (field name, rendered value) pairs.
-    type RecordedEvents = Arc<Mutex<Vec<Vec<(String, String)>>>>;
-
-    /// A `tracing` subscriber that records every event's fields.
-    #[derive(Clone, Default)]
-    struct Recording {
-        events: RecordedEvents,
-    }
-
-    impl<S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>>
-        tracing_subscriber::layer::Layer<S> for Recording
-    {
-        fn on_event(
-            &self,
-            event: &tracing::Event<'_>,
-            _ctx: tracing_subscriber::layer::Context<'_, S>,
-        ) {
-            struct Fields(Vec<(String, String)>);
-            impl tracing::field::Visit for Fields {
-                fn record_debug(
-                    &mut self,
-                    field: &tracing::field::Field,
-                    value: &dyn std::fmt::Debug,
-                ) {
-                    self.0
-                        .push((field.name().to_owned(), format!("{:?}", value)));
-                }
-            }
-            let mut fields = Fields(Vec::new());
-            event.record(&mut fields);
-            self.events.lock().unwrap().push(fields.0);
-        }
-    }
-
-    /// Run `f` under a fresh recording subscriber, as *this thread's*
-    /// default, and return every event's fields it collected.
-    ///
-    /// `with_default` is thread-local and scoped to `f`, so two tests
-    /// running in parallel record into separate sinks — no global default,
-    /// no shared sink to `clear()` between one test's event and another's
-    /// read. This works because the helpers under test log on the calling
-    /// thread: `warn_upsert`/`warn_remove` run inline, and an MCP call site
-    /// only fails to open its connection on that same thread.
-    fn record(f: impl FnOnce()) -> Vec<Vec<(String, String)>> {
-        let events: RecordedEvents = Arc::new(Mutex::new(Vec::new()));
-        let subscriber = tracing_subscriber::registry().with(Recording {
-            events: Arc::clone(&events),
-        });
-        tracing::subscriber::with_default(subscriber, f);
-        events.lock().unwrap().clone()
     }
 }

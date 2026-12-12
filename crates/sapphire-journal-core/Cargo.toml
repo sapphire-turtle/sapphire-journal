@@ -39,3 +39,10 @@ grain-id = { version = "0.17", features = ["serde", "schemars"] }
 [dev-dependencies]
 tempfile = "3"
 tracing-subscriber = { workspace = true }
+
+# The recording subscriber's own integration-test target: it compiles the same
+# file the unit tests pull in through `#[path]`, and exists so the copy is
+# exercised as a standalone target too. The MCP crate carries its own.
+[[test]]
+name = "recording_subscriber"
+path = "tests/recording_subscriber.rs"
