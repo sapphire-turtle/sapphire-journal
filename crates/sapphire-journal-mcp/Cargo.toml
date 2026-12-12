@@ -27,10 +27,3 @@ tracing.workspace = true
 tempfile = "3"
 tracing-subscriber = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
-
-# The recording subscriber's own integration-test target: it compiles the same
-# file the unit tests pull in through `#[path]`. The core crate carries its
-# own copy; a `tests/` target is not importable across crates.
-[[test]]
-name = "recording_subscriber"
-path = "tests/recording_subscriber.rs"

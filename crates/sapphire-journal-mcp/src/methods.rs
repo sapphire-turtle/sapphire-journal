@@ -964,17 +964,36 @@ mod tests {
         let (_journal_dir, methods) = test_methods();
 
         let events = recording_subscriber::with_recording(|| {
+            // Positive control: a warning logged on this same thread must be
+            // captured. Without it the assertion below could pass vacuously —
+            // an empty recording looks exactly like "nothing warned".
+            tracing::warn!(path = "control.md", "cache: failed to warm an entry");
             methods
                 .entry_new(new_params("Quiet Warm-up"))
                 .expect("entry_new failed");
         });
 
+        let captured = events
+            .iter()
+            .filter(|fields| fields.iter().any(|(k, _)| k == "path"))
+            .count();
+        assert!(
+            captured >= 1,
+            "the recording subscriber must capture what this thread logs; got: {events:?}"
+        );
+
+        // Both warn helpers' wordings: a failed warm-up (`warn_upsert`) and a
+        // connection that would not open (`warn_conn_open`).
         let noise: Vec<&Vec<(String, String)>> = events
             .iter()
             .filter(|fields| {
                 fields.iter().any(|(k, _)| k == "path")
-                    && fields.iter().any(|(_, v)| v.contains("failed to warm"))
+                    && fields
+                        .iter()
+                        .any(|(_, v)| v.contains("failed to warm") || v.contains("was not warmed"))
             })
+            // …minus the control's own warning, which is expected to be there.
+            .filter(|fields| !fields.iter().any(|(_, v)| v.contains("control.md")))
             .collect();
         assert!(
             noise.is_empty(),

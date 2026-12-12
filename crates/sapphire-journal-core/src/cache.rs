@@ -512,13 +512,15 @@ pub fn warn_upsert(conn: &Connection, path: &Path) {
     }
 }
 
-/// Log that a write tool could not even open the cache connection, so its
+/// Log that a write method could not even open the cache connection, so its
 /// warm-up was skipped entirely.
 ///
 /// The same reasoning as [`warn_upsert`]: the write's result is the truth,
 /// so a failure here must not fail the operation either — but an unlogged
 /// skip is the same silent path, one step earlier, so it is logged too.
-/// `op` names the tool's call site for the log line.
+/// `op` names the caller's call site for the log line; it is the *method*
+/// name, not necessarily an MCP tool name (`entry_prepare` and `entry_save`
+/// have no tool).
 pub fn warn_conn_open(op: &str, e: impl std::fmt::Display) {
     tracing::warn!(
         op = op,
@@ -966,7 +968,10 @@ mod tests {
         let path = tmp.path().join("no-frontmatter.md");
         std::fs::write(&path, "hello, no front matter").unwrap();
 
-        // No schema applied: every statement the warm-up runs fails.
+        // No schema applied. This particular file fails even earlier, at
+        // `read_entry` ("missing front matter"), so nothing reaches SQL — the
+        // warm-up fails either way, and the point is that the failure is
+        // logged rather than dropped.
         let conn = Connection::open_in_memory().unwrap();
         let events = recording_subscriber::with_recording(|| warn_upsert(&conn, &path));
 
@@ -992,6 +997,30 @@ mod tests {
                 .iter()
                 .any(|(k, v)| k == "path" && v.contains("gone.md"))),
             "a failed cache drop must log a warning carrying the path; got: {events:?}"
+        );
+    }
+
+    /// A call site that cannot even open the cache connection must say so,
+    /// and name itself: this is the failure one step before the warm-up runs,
+    /// and without the log line the skip is indistinguishable from a cache
+    /// that was simply never warmed.
+    #[test]
+    fn a_failed_connection_open_is_logged_with_its_call_site() {
+        let events = recording_subscriber::with_recording(|| {
+            warn_conn_open("entry_new", "no such directory");
+        });
+
+        assert!(
+            events.iter().any(|fields| fields
+                .iter()
+                .any(|(k, v)| k == "op" && v.contains("entry_new"))),
+            "a failed connection open must log a warning naming its call site; got: {events:?}"
+        );
+        assert!(
+            events.iter().any(|fields| fields
+                .iter()
+                .any(|(_, v)| v.contains("failed to open the cache connection"))),
+            "the warning must say the cache connection would not open; got: {events:?}"
         );
     }
 }
