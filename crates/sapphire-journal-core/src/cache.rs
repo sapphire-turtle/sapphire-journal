@@ -520,7 +520,10 @@ pub fn warn_upsert(conn: &Connection, path: &Path) {
 /// skip is the same silent path, one step earlier, so it is logged too.
 /// `op` names the tool's call site for the log line.
 pub fn warn_conn_open(op: &str, e: impl std::fmt::Display) {
-    tracing::warn!(op = op, "cache: failed to open the cache connection after a write; the entry was not warmed: {e}");
+    tracing::warn!(
+        op = op,
+        "cache: failed to open the cache connection after a write; the entry was not warmed: {e}"
+    );
 }
 
 /// Drop a removed file's row from the cache after a successful remove.
@@ -1038,5 +1041,4 @@ mod tests {
         tracing::subscriber::with_default(subscriber, f);
         events.lock().unwrap().clone()
     }
-
 }

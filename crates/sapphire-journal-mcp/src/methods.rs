@@ -661,7 +661,7 @@ impl JournalMethods {
                 let path = ops::prepare_new_entry(&s.journal, parent)?;
                 match s.open_conn() {
                     Ok(conn) => cache::warn_upsert(&conn, &path),
-                    Err(e) => cache::warn_conn_open("entry_new_scaffold", e),
+                    Err(e) => cache::warn_conn_open("entry_prepare", e),
                 }
                 Ok(path)
             })?;
@@ -683,7 +683,7 @@ impl JournalMethods {
                 let final_path = ops::fix_entry(&entry.path)?.unwrap_or_else(|| entry.path.clone());
                 match s.open_conn() {
                     Ok(conn) => cache::warn_upsert(&conn, &final_path),
-                    Err(e) => cache::warn_conn_open("entry_edit", e),
+                    Err(e) => cache::warn_conn_open("entry_save", e),
                 }
                 Ok((old_path, final_path))
             })?;
@@ -1000,7 +1000,6 @@ mod tests {
         tracing::subscriber::with_default(subscriber, f);
         events.lock().unwrap().clone()
     }
-
 
     #[test]
     fn a_successful_warm_up_logs_nothing() {
