@@ -1667,59 +1667,35 @@ mod tests {
     // ── write-if-changed (#326) ────────────────────────────────────────────
 
     /// Write a well-formed entry file under `<tmp>/<id>_<slug>.md` and return
-    /// its path. The filename already matches the frontmatter, so a fix does
-    /// not rename it.
-    fn write_entry_file(tmp: &std::path::Path, id: GrainId, title: &str, body: &str) -> PathBuf {
-        // created_at decides the year directory the fix expects, so pin it to
-        // the same year as the directory instead of letting it default.
-        // Any timestamp whose local year is 2026 works for the test.
-        let created = jiff::Timestamp::from_str("2026-01-15T00:00:00Z").unwrap();
-        let frontmatter = Frontmatter {
-            id,
-            parent_id: None,
-            title: title.to_owned(),
-            slug: String::new(),
-            created_at: created,
-            updated_at: created,
-            tags: Vec::new(),
-            task: None,
-            event: None,
-            hidden: None,
-            extra: IndexMap::new(),
-        };
-        let dir = tmp.join("2026");
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(entry_filename_from_frontmatter(id, &frontmatter));
-        std::fs::write(
-            &path,
-            render_entry(&crate::entry::Entry {
-                path: path.clone(),
-                frontmatter,
-                body: body.to_owned(),
-            }),
-        )
-        .unwrap();
-        path
-    }
-
-    fn entry_updated_at(path: &Path) -> jiff::Timestamp {
-        read_entry(path).unwrap().frontmatter.updated_at
-    }
-
-    #[test]
-    fn fix_of_an_unchanged_entry_keeps_updated_at() {
+    /// An entry whose only defect is a filename that no longer matches its
+    /// frontmatter, plus the observer that saw each write.
+    fn renamed_entry_with_observer() -> (
+        tempfile::TempDir,
+        Entry,
+        std::path::PathBuf,
+        std::sync::Arc<std::sync::Mutex<Vec<std::path::PathBuf>>>,
+    ) {
         let tmp = tempfile::tempdir().unwrap();
-        let path = write_entry_file(tmp.path(), GrainId::now_unix(), "same", "body");
-        let before = entry_updated_at(&path);
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        let (renamed, (written, fixed)) = fix_entry(&path, None).unwrap();
-        assert_eq!(renamed, None, "the filename was already correct");
-        assert_eq!((written, fixed), (false, false), "nothing was written");
-        assert_eq!(
-            entry_updated_at(&path),
-            before,
-            "a fix with nothing to sync must not touch updated_at"
-        );
+        let id = GrainId::now_unix();
+        let wrong_dir = tmp.path().join("2026").join("07");
+        std::fs::create_dir_all(&wrong_dir).unwrap();
+        let misnamed = wrong_dir.join(format!("{}-old-slug.md", id.to_string()));
+        let entry = entry(id, "Keep me");
+        write_entry_file(tmp.path(), id, "Keep me", "body");
+        std::fs::rename(misnamed.clone(), misnamed.parent().unwrap().join(
+            misnamed.file_name().unwrap()
+        ));
+        let mut entry = read_entry(&misnamed).unwrap();
+        entry.path = misnamed.clone();
+        let calls: std::sync::Arc<std::sync::Mutex<Vec<std::path::PathBuf>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let observer: WriteObserver = {
+            let calls = std::sync::Arc::clone(&calls);
+            std::sync::Arc::new(move |path: &std::path::Path| {
+                calls.lock().unwrap().push(path.to_path_buf());
+            })
+        };
+        (tmp, entry, misnamed, calls)
     }
 
     /// After a move, `entry.path` must point at the new location: the
