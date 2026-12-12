@@ -51,21 +51,20 @@ fn same_as_disk(entry: &Entry) -> bool {
     let Ok(on_disk) = parse_entry(&entry.path, &source) else {
         return false;
     };
-    on_disk.body == entry.body
-        && {
-            let (a, b) = (&on_disk.frontmatter, &entry.frontmatter);
-            a.id == b.id
-                && a.parent_id == b.parent_id
-                && a.title == b.title
-                && a.slug == b.slug
-                && a.created_at == b.created_at
-                && a.updated_at == b.updated_at
-                && a.tags == b.tags
-                && a.hidden == b.hidden
-                && a.extra == b.extra
-                && meta_eq(&a.task, &b.task)
-                && event_eq(&a.event, &b.event)
-        }
+    on_disk.body == entry.body && {
+        let (a, b) = (&on_disk.frontmatter, &entry.frontmatter);
+        a.id == b.id
+            && a.parent_id == b.parent_id
+            && a.title == b.title
+            && a.slug == b.slug
+            && a.created_at == b.created_at
+            && a.updated_at == b.updated_at
+            && a.tags == b.tags
+            && a.hidden == b.hidden
+            && a.extra == b.extra
+            && meta_eq(&a.task, &b.task)
+            && event_eq(&a.event, &b.event)
+    }
 }
 
 /// Compare two optional task metas through their JSON form, so the

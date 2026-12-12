@@ -497,8 +497,10 @@ impl JournalMethods {
                 let renamed =
                     ops::update_entry(&path, &conn, fields, self.write_observer.as_ref())?;
                 let msg = match &renamed {
-                    Some(new_path) => {
+                    Some((new_path, _written)) => {
                         let _ = cache::upsert_entry_from_path(&conn, new_path);
+                        // update_entry notified through the observer (old →
+                        // new); the row is refreshed with the new path.
                         format!("updated and renamed: {}", new_path.display())
                     }
                     None => {
@@ -541,27 +543,26 @@ impl JournalMethods {
             let (path, renamed) = self.with_state(|s| {
                 let conn = s.open_conn()?;
                 let path = ops::resolve_entry(&p.entry, &conn)?;
-                let (new_path, written) = ops::fix_entry(&path)?;
+                let (new_path, (_written, _fixed)) = ops::fix_entry(&path, None)?;
                 // The file may have been edited outside the server (`entry
                 // edit` runs the user's editor on it): refresh its row either way.
                 let _ = cache::upsert_entry_from_path(&conn, new_path.as_deref().unwrap_or(&path));
-                Ok((path, (new_path, written)))
+                Ok((path, new_path))
             })?;
             match renamed {
-                (Some(new_path), _) => {
-                    self.notify_write(&[path.clone(), new_path.clone()]);
+                Some(new_path) => {
+                    // fix_entry notified through its observer: the write (if
+                    // any) and the rename path.
+                    if new_path != path {
+                        self.notify_write(&[path.clone(), new_path.clone()]);
+                    }
                     Ok(format!(
                         "renamed: {} → {}",
                         path.file_name().unwrap_or_default().to_string_lossy(),
                         new_path.file_name().unwrap_or_default().to_string_lossy(),
                     ))
                 }
-                (None, written) => {
-                    if written {
-                        self.notify_write(std::slice::from_ref(&path));
-                    }
-                    Ok(format!("ok: {} (already correct)", path.display()))
-                }
+                None => Ok(format!("ok: {} (already correct)", path.display())),
             }
         })()
         .map_err(|e| e.to_string())
@@ -682,25 +683,23 @@ impl JournalMethods {
             let (old_path, final_path) = self.with_state(|s| {
                 ensure_inside(&s.journal, &entry.path)?;
                 let old_path = entry.path.clone();
-                let written = write_entry(&mut entry)?;
-                let (final_path, fixed) = ops::fix_entry(&entry.path)?;
-                // Notify only when something actually landed: a save whose
-                // content was already on disk and whose fix had nothing to
-                // sync is a no-op, and must not re-mark the entry for sync
-                // (#326). A rename always moves the file.
-                if written || fixed || old_path != final_path {
-                    let paths = if old_path == final_path {
-                        vec![final_path.clone()]
-                    } else {
-                        vec![old_path.clone(), final_path.clone()]
-                    };
-                    self.notify_write(&paths);
-                }
-                if let Ok(conn) = s.open_conn() {
-                    let _ = cache::upsert_entry_from_path(&conn, &final_path);
-                }
+                write_entry(&mut entry)?;
+                // The observer rides on the fix itself: every notification
+                // comes from a write or a rename that actually landed, so a
+                // save whose content was already on disk and whose fix had
+                // nothing to sync is a no-op that does not re-mark the entry
+                // for sync (#326).
+                let (final_path_opt, (_, _)) =
+                    ops::fix_entry(&entry.path, self.write_observer.as_ref())?;
+                let final_path = final_path_opt.unwrap_or_else(|| entry.path.clone());
+                // The old path's notification trails: `write_entry` already
+                // wrote the file in place, and the fix notified the final
+                // path (the same one when nothing moved).
                 Ok((old_path, final_path))
             })?;
+            if old_path != final_path {
+                self.notify_write(&[old_path.clone(), final_path.clone()]);
+            }
             Ok(final_path.display().to_string())
         })()
         .map_err(|e| e.to_string())
@@ -823,7 +822,8 @@ fn human_size(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sapphire_journal_api::EntryRef;
+    use sapphire_journal_api::{Entry, EntryRef, EntrySaveParams};
+    use sapphire_journal_core::journal::entry_filename;
 
     /// A throwaway journal under a fresh `TempDir`, and methods over it. Hold
     /// onto the `TempDir` for the test's duration: dropping it removes the
@@ -953,10 +953,28 @@ mod tests {
         );
 
         let calls = observed.lock().unwrap();
-        assert_eq!(calls.len(), 1, "rename must notify in exactly one call");
-        assert_eq!(calls[0].len(), 2, "rename must carry both paths");
-        assert_eq!(calls[0][0], old_path, "old path must come first");
-        assert_ne!(calls[0][1], old_path, "second path must be the new one");
+        assert_eq!(
+            calls.len(),
+            2,
+            "a retitle writes the file, then moves it: two notifications"
+        );
+        assert_eq!(
+            calls[0],
+            vec![old_path.clone()],
+            "the write notifies the entry's path"
+        );
+        assert_eq!(calls[1].len(), 1, "the rename notifies its own new path");
+        assert_eq!(
+            calls[1][0].with_file_name(""),
+            old_path.with_file_name(""),
+            "the rename stays in the same directory"
+        );
+        assert_ne!(calls[1][0], old_path, "and the file moved");
+        assert!(
+            calls[1][0].to_string_lossy().contains("renamed_title.md"),
+            "the new filename carries the new slug: {:?}",
+            calls[1][0]
+        );
     }
 
     #[test]
@@ -1021,6 +1039,80 @@ mod tests {
 
         let calls = observed.lock().unwrap();
         assert_eq!(*calls, vec![vec![path]]);
+    }
+
+    /// `entry_get`'s JSON, parsed back into an `Entry` — the same trip a
+    /// client makes between the two calls.
+    fn get_entry_json(methods: &JournalMethods, path: &std::path::Path) -> Entry {
+        let json = methods
+            .entry_get(sapphire_journal_api::EntryGetParams {
+                entry: EntryRef::Path(path.to_path_buf()),
+            })
+            .expect("entry_get failed");
+        serde_json::from_str(&json).expect("entry_get's JSON parses as an Entry")
+    }
+
+    /// A save whose content is already on disk and whose fix has nothing to
+    /// sync lands nothing: the file is not rewritten and no notification is
+    /// sent (#326).
+    #[test]
+    fn entry_save_of_an_unchanged_entry_does_not_notify() {
+        let (_dir, methods) = test_methods();
+        let (obs, observed) = observer();
+        let methods = methods.with_write_observer(obs);
+
+        let msg = methods
+            .entry_new(new_params("Save Me"))
+            .expect("entry_new failed");
+        let path = path_from_created_message(&msg);
+        let entry = get_entry_json(&methods, &path);
+        observed.lock().unwrap().clear(); // isolate the save below
+
+        let saved = methods
+            .entry_save(EntrySaveParams { entry })
+            .expect("entry_save failed");
+        assert_eq!(saved, path.display().to_string());
+
+        let calls = observed.lock().unwrap();
+        assert!(
+            calls.is_empty(),
+            "a save that landed nothing must not notify: {calls:?}"
+        );
+    }
+
+    /// A save whose content really changed writes the file and notifies —
+    /// once, through the observer riding the fix itself.
+    #[test]
+    fn entry_save_of_a_changed_entry_notifies_once() {
+        let (_dir, methods) = test_methods();
+        let (obs, observed) = observer();
+        let methods = methods.with_write_observer(obs);
+
+        let msg = methods
+            .entry_new(new_params("Save Me Too"))
+            .expect("entry_new failed");
+        let path = path_from_created_message(&msg);
+        let mut entry: Entry = get_entry_json(&methods, &path);
+        // The body *and* the title: `entry_new` creates an entry with an
+        // empty body, and the save must land a real content change. The
+        // title change renames the file, so the notification is the pair
+        // [final_path, old_path, final_path].
+        entry.body = "a different body".to_owned();
+        let id = entry.id();
+        entry.frontmatter.title = "Save Me Too, Changed".to_owned();
+        let renamed = path.with_file_name(entry_filename(id, &entry.frontmatter.title));
+        observed.lock().unwrap().clear(); // isolate the save below
+
+        methods
+            .entry_save(EntrySaveParams { entry })
+            .expect("entry_save failed");
+
+        let calls = observed.lock().unwrap();
+        assert_eq!(
+            *calls,
+            vec![vec![renamed.clone()], vec![path.clone(), renamed]],
+            "the fix notifies the written path; the rename trails old + new"
+        );
     }
 
     #[test]
