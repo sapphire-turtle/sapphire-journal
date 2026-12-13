@@ -470,8 +470,9 @@ impl JournalMethods {
             // The `named` predicate below mirrors the parsers' empty rule
             // character for character; the gate and the parsers must stay in
             // step, or a call passes the gate and writes nothing — the bug
-            // this gate shape was chosen to prevent. The two predicates are
-            // pinned together by `datetime_helpers_agree_on_empty_strings`.
+            // this gate shape was chosen to prevent. `datetime_helpers_agree_on_empty_strings`
+            // pins the parsers' rules; `an_empty_tags_string_clears_but_empty_date_fields_name_nothing`
+            // pins this gate against them.
             let named = |v: &Option<String>| v.as_deref().is_some_and(|s| !s.trim().is_empty());
             if p.title.is_none()
                 && p.body.is_none()
@@ -1007,7 +1008,11 @@ mod tests {
         // line; pull the value out of the parentheses and parse it.
         let shown: sapphire_journal_api::DateOrTime = entry
             .lines()
-            .find_map(|l| l.find("(due ").map(|i| l[i + 5..].trim_end_matches(')')))
+            .find_map(|l| {
+                l.strip_prefix("task:")
+                    .and_then(|rest| rest.split_once("(due "))
+                    .map(|(_, tail)| tail.trim_end_matches(')'))
+            })
             .map(str::trim)
             .expect("the shown entry carries the due")
             .parse()
