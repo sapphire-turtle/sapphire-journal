@@ -173,17 +173,6 @@ mod tests {
         assert_eq!(v.date(), d("2026-11-08"));
     }
 
-    #[test]
-    fn serde_round_trip() {
-        for s in ["2026-11-08", "2026-11-08T10:00+09:00"] {
-            let json = serde_json::to_string(&s).unwrap();
-            let v: DateOrTime = serde_json::from_str(&json).unwrap();
-            let back: DateOrTime =
-                serde_json::from_str(&serde_json::to_string(&v).unwrap()).unwrap();
-            assert_eq!(back, v);
-        }
-    }
-
     /// The round trip keeps the *variant*: a date comes back all day, a
     /// moment stays a moment — not one silently becoming the other. The
     /// moment's serialized text is `time::format` of the parsed instant,

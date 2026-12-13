@@ -1252,10 +1252,9 @@ mod tests {
     /// due stays a moment. The YAML writer may quote the value; either way
     /// a date gains no time and a moment keeps its time.
     ///
-    /// Each case gets its own journal, so a `JournalState`'s handle into the
-    /// app context is never left pointing at a dropped tempdir. The cache
-    /// dir lives on the process-global context, and `AppContext::set_cache_dir`
-    /// is first-writer-wins: the first case's scratch dir is the one every
+    /// Each case gets its own journal. The cache dir lives on the
+    /// process-global context and `AppContext::set_cache_dir` is
+    /// first-writer-wins: the first case's scratch dir is the one every
     /// later call uses, so the helper holds the tempdir for the test's
     /// duration — a later call cannot point the context at a dropped dir.
     #[test]
@@ -1288,7 +1287,7 @@ mod tests {
                 .find_map(|l| l.trim().strip_prefix("due:"))
                 .unwrap_or_else(|| panic!("no due line in {text}"))
                 .trim()
-                .trim_matches('"')
+                .trim_matches(|c| c == '"' || c == '\'')
                 .to_owned()
         }
 
@@ -1300,10 +1299,10 @@ mod tests {
         // A moment: keeps its time (and the host's offset), not collapsed
         // to the date.
         let (text, _keep) = create_with_due("moment due", DateOrTime::Time(at(20, 9, 30)));
+        let due = due_line(&text);
         assert!(
-            due_line(&text).starts_with("2026-11-20T09:30"),
-            "a moment due must keep its time: {}",
-            due_line(&text)
+            due.starts_with("2026-11-20T09:30"),
+            "a moment due must keep its time: {due}"
         );
     }
 

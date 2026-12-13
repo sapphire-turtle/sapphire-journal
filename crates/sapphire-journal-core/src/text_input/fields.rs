@@ -33,10 +33,11 @@ pub fn parse_optional_datetime(s: Option<&str>) -> Result<Option<Timestamp>> {
 
 /// Parse a `due` / event value, keeping a date-only input as a date (all day).
 ///
-/// An empty (or whitespace-only) string parses to `None` — "no value" — the
-/// same way `parse_tags_csv` drops empty tags: MCP callers that carry fields
-/// as optional strings can send `""` for "not set" without tripping the
-/// parser's error path.
+/// An empty (or whitespace-only) string parses to `None` — "no value":
+/// MCP callers that carry fields as optional strings can send `""` for
+/// "not set" without tripping the parser's error path. Note the contrast
+/// with `parse_tags_csv`, where `""` is the documented *clear* signal
+/// (`Some(vec![])`), not "no value" — the MCP gate keeps the two apart.
 pub fn parse_optional_date_or_time(s: Option<&str>) -> Result<Option<DateOrTime>> {
     match s {
         Some(s) if !s.trim().is_empty() => s.trim().parse().map(Some).map_err(Error::InvalidInput),

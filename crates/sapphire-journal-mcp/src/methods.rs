@@ -466,6 +466,12 @@ impl JournalMethods {
             //   empty update the check below refuses. (`title`, `body`,
             //   `slug` and `task_status` are free-form and gate on presence
             //   alone — an empty one writes through.)
+            //
+            // The `named` predicate below mirrors the parsers' empty rule
+            // character for character; the gate and the parsers must stay in
+            // step, or a call passes the gate and writes nothing — the bug
+            // this gate shape was chosen to prevent. The two predicates are
+            // pinned together by `datetime_helpers_agree_on_empty_strings`.
             let named = |v: &Option<String>| v.as_deref().is_some_and(|s| !s.trim().is_empty());
             if p.title.is_none()
                 && p.body.is_none()
@@ -980,6 +986,38 @@ mod tests {
             entry.contains("due 2026-11-21"),
             "surrounding whitespace trimmed: {entry}"
         );
+
+        // A moment survives the modify path too: the due keeps its time,
+        // compared as the instant the entry carries.
+        let modified = methods
+            .entry_modify(EntryModifyParams {
+                entry: EntryRef::Path(path.clone()),
+                task_due: Some("2026-11-22T09:30+09:00".into()),
+                ..EntryModifyParams::of(EntryRef::Path(path.clone()))
+            })
+            .expect("entry_modify with a moment due failed");
+        assert!(modified.starts_with("updated"), "{modified}");
+
+        let entry = methods
+            .entry_show(EntryShowParams {
+                entry: EntryRef::Path(path.clone()),
+            })
+            .expect("entry_show failed");
+        // `entry_show` renders a task due inside the `task: … (due …)`
+        // line; pull the value out of the parentheses and parse it.
+        let shown: sapphire_journal_api::DateOrTime = entry
+            .lines()
+            .find_map(|l| l.find("(due ").map(|i| l[i + 5..].trim_end_matches(')')))
+            .map(str::trim)
+            .expect("the shown entry carries the due")
+            .parse()
+            .expect("task_due parses");
+        assert!(!shown.is_date(), "a moment due stays a moment: {entry}");
+        assert_eq!(
+            shown.start_bound(),
+            time::parse("2026-11-22T09:30:00+09:00").unwrap(),
+            "the moment is the same instant the modify carried"
+        );
     }
 
     /// An empty `tags` string is the documented clear signal (params.rs:
@@ -1071,8 +1109,10 @@ mod tests {
 
     /// `parse_optional_datetime` trims and maps an empty/whitespace-only
     /// string to `None` — the same "no value" semantics
-    /// `parse_optional_date_or_time` documents — so the MCP-side gate and
-    /// the parser agree on what `""` means for every string field.
+    /// `parse_optional_date_or_time` documents. Both parsers already pin
+    /// this in their own modules; this test stands up the pair *together*,
+    /// because the MCP gate's `named` predicate must mirror the parsers'
+    /// rule and the two drifting apart is the bug the gate shape prevents.
     #[test]
     fn datetime_helpers_agree_on_empty_strings() {
         use sapphire_journal_core::text_input::fields::{
