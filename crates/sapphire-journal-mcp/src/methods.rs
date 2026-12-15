@@ -29,7 +29,7 @@ use sapphire_journal_core::{
     entry::Value,
     journal::Journal,
     ops::{self, EntryFields, EntryListItem, UpdateOption},
-    parser::{read_entry, write_entry},
+    parser::read_entry,
     text_input::{fields as core_fields, filter as core_filter},
     user_config::UserConfig,
 };
@@ -242,11 +242,9 @@ impl JournalMethods {
         self
     }
 
-    /// Notify the observer of the affected paths. A no-op when none is set.
-    fn notify_write(&self, paths: &[PathBuf]) {
-        if let Some(observer) = &self.write_observer {
-            observer(paths);
-        }
+    /// The observer, when the router was registered with one.
+    fn observer(&self) -> Option<&ops::WriteObserver> {
+        self.write_observer.as_ref()
     }
 
     /// Take the journal lock, recovering it if an earlier panic poisoned it.
@@ -440,14 +438,14 @@ impl JournalMethods {
             };
             let dest = self.with_state(|s| {
                 s.sync()?;
-                let dest = ops::create_entry(s, fields)?;
+                // The core path notifies through the observer (#326).
+                let dest = ops::create_entry(s, fields, self.observer())?;
                 match s.open_conn() {
                     Ok(conn) => cache::warn_upsert(&conn, &dest),
                     Err(e) => cache::warn_conn_open("entry_new", e),
                 }
                 Ok(dest)
             })?;
-            self.notify_write(std::slice::from_ref(&dest));
             Ok(format!("created: {}", dest.display()))
         })()
         .map_err(|e| e.to_string())
@@ -488,27 +486,31 @@ impl JournalMethods {
                 parent: p.parent,
                 ..fields
             };
-            let (msg, notify_paths) = self.with_state(|s| {
+            let msg = self.with_state(|s| {
                 s.sync()?;
                 let conn = s.open_conn()?;
                 let path = ops::resolve_entry(&p.entry, &conn)?;
-                let renamed = ops::update_entry(&path, &conn, fields)?;
-                let (msg, notify_paths) = match &renamed {
-                    Some(new_path) => {
+                // update_entry notifies through the observer itself: a modify
+                // that changes nothing writes no file and must not re-mark
+                // the entry for sync (#326).
+                let renamed = ops::update_entry(&path, &conn, fields, self.observer())?;
+                let msg = match &renamed {
+                    Some((new_path, _written)) => {
                         cache::warn_upsert(&conn, new_path);
-                        (
-                            format!("updated and renamed: {}", new_path.display()),
-                            vec![path.clone(), new_path.clone()],
-                        )
+                        // update_entry notified through the observer (old →
+                        // new); the row is refreshed with the new path.
+                        format!("updated and renamed: {}", new_path.display())
                     }
                     None => {
+                        // The file was written only if the modify changed
+                        // something; the row is refreshed either way (the
+                        // file may have been edited outside the server).
                         cache::warn_upsert(&conn, &path);
-                        (format!("updated: {}", path.display()), vec![path.clone()])
+                        format!("updated: {}", path.display())
                     }
                 };
-                Ok((msg, notify_paths))
+                Ok(msg)
             })?;
-            self.notify_write(&notify_paths);
             Ok(msg)
         })()
         .map_err(|e| e.to_string())
@@ -539,25 +541,23 @@ impl JournalMethods {
             let (path, renamed) = self.with_state(|s| {
                 let conn = s.open_conn()?;
                 let path = ops::resolve_entry(&p.entry, &conn)?;
-                let renamed = ops::fix_entry(&path)?;
+                let (new_path, (_written, _fixed)) = ops::fix_entry(&path, self.observer())?;
                 // The file may have been edited outside the server (`entry
                 // edit` runs the user's editor on it): refresh its row either way.
-                cache::warn_upsert(&conn, renamed.as_deref().unwrap_or(&path));
-                Ok((path, renamed))
+                cache::warn_upsert(&conn, new_path.as_deref().unwrap_or(&path));
+                Ok((path, new_path))
             })?;
             match renamed {
                 Some(new_path) => {
-                    self.notify_write(&[path.clone(), new_path.clone()]);
+                    // fix_entry notified through its observer: the write (if
+                    // any) and the rename path.
                     Ok(format!(
                         "renamed: {} → {}",
                         path.file_name().unwrap_or_default().to_string_lossy(),
                         new_path.file_name().unwrap_or_default().to_string_lossy(),
                     ))
                 }
-                None => {
-                    self.notify_write(std::slice::from_ref(&path));
-                    Ok(format!("ok: {} (already correct)", path.display()))
-                }
+                None => Ok(format!("ok: {} (already correct)", path.display())),
             }
         })()
         .map_err(|e| e.to_string())
@@ -569,11 +569,11 @@ impl JournalMethods {
                 s.sync()?;
                 let conn = s.open_conn()?;
                 let path = ops::resolve_entry(&p.entry, &conn)?;
-                ops::remove_entry(&path)?;
-                cache::warn_remove(&conn, &path);
+                // The core path notifies through the observer (#326).
+                ops::remove_entry(&path, self.observer())?;
+                let _ = cache::remove_from_cache(&conn, &path);
                 Ok(path)
             })?;
-            self.notify_write(std::slice::from_ref(&path));
             Ok(format!("removed: {}", path.display()))
         })()
         .map_err(|e| e.to_string())
@@ -658,14 +658,13 @@ impl JournalMethods {
                     }
                     None => None,
                 };
-                let path = ops::prepare_new_entry(&s.journal, parent)?;
+                let path = ops::prepare_new_entry(&s.journal, parent, self.observer())?;
                 match s.open_conn() {
                     Ok(conn) => cache::warn_upsert(&conn, &path),
                     Err(e) => cache::warn_conn_open("entry_prepare", e),
                 }
                 Ok(path)
             })?;
-            self.notify_write(std::slice::from_ref(&path));
             Ok(path.display().to_string())
         })()
         .map_err(|e| e.to_string())
@@ -676,22 +675,18 @@ impl JournalMethods {
     pub fn entry_save(&self, p: EntrySaveParams<Value>) -> Result<String, String> {
         (|| -> anyhow::Result<String> {
             let mut entry = p.entry;
-            let (old_path, final_path) = self.with_state(|s| {
+            let final_path = self.with_state(|s| {
                 ensure_inside(&s.journal, &entry.path)?;
-                let old_path = entry.path.clone();
-                write_entry(&mut entry)?;
-                let final_path = ops::fix_entry(&entry.path)?.unwrap_or_else(|| entry.path.clone());
-                match s.open_conn() {
-                    Ok(conn) => cache::warn_upsert(&conn, &final_path),
-                    Err(e) => cache::warn_conn_open("entry_save", e),
-                }
-                Ok((old_path, final_path))
+                let written = ops::write_entry_checked(&mut entry)?;
+                // The observer rides on the fix: every notification comes
+                // from a write or a rename that actually landed. A save
+                // whose content was already on disk and whose fix had
+                // nothing to sync is a no-op that notifies nothing (#326).
+                let (final_path_opt, _) = ops::fix_entry(&entry.path, self.observer())?;
+                let final_path = final_path_opt.unwrap_or_else(|| entry.path.clone());
+                let _ = written;
+                Ok(final_path)
             })?;
-            if old_path == final_path {
-                self.notify_write(std::slice::from_ref(&final_path));
-            } else {
-                self.notify_write(&[old_path, final_path.clone()]);
-            }
             Ok(final_path.display().to_string())
         })()
         .map_err(|e| e.to_string())
@@ -811,22 +806,16 @@ fn human_size(bytes: u64) -> String {
     }
 }
 
-// The recording subscriber lives in its own integration-test target so the
-// core crate can carry the same one: `tests/` targets are not importable
-// across crates, so the file is duplicated there rather than shared.
-#[cfg(test)]
-#[path = "../tests/recording_subscriber.rs"]
-mod recording_subscriber;
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sapphire_journal_api::EntryRef;
+    use sapphire_journal_api::{Entry, EntryRef, EntrySaveParams};
+    use sapphire_journal_core::journal::entry_filename;
 
     /// A throwaway journal under a fresh `TempDir`, and methods over it. Hold
     /// onto the `TempDir` for the test's duration: dropping it removes the
     /// directory the open journal state points at.
-    fn test_methods() -> (tempfile::TempDir, JournalMethods) {
+    pub(super) fn test_methods() -> (tempfile::TempDir, JournalMethods) {
         sapphire_journal_core::init_app_context(sapphire_journal_core::AppKind::Cli);
         let dir = tempfile::tempdir().expect("failed to create temp dir");
         let journal = Journal::init(dir.path()).expect("failed to init test journal");
@@ -837,7 +826,7 @@ mod tests {
     // Every observer test below calls an actual method, so the
     // create/update/fix/remove call sites are the things under test.
 
-    fn new_params(title: &str) -> EntryNewParams {
+    pub(super) fn new_params(title: &str) -> EntryNewParams {
         EntryNewParams {
             title: Some(title.to_owned()),
             ..Default::default()
@@ -951,53 +940,31 @@ mod tests {
         );
 
         let calls = observed.lock().unwrap();
-        assert_eq!(calls.len(), 1, "rename must notify in exactly one call");
-        assert_eq!(calls[0].len(), 2, "rename must carry both paths");
-        assert_eq!(calls[0][0], old_path, "old path must come first");
-        assert_ne!(calls[0][1], old_path, "second path must be the new one");
-    }
-
-    // ── cache warm-up failures must be visible (issue #386) ──────────────────
-
-    #[test]
-    fn a_successful_warm_up_logs_nothing() {
-        let (_journal_dir, methods) = test_methods();
-
-        let events = recording_subscriber::with_recording(|| {
-            // Positive control: a warning logged on this same thread must be
-            // captured. Without it the assertion below could pass vacuously —
-            // an empty recording looks exactly like "nothing warned".
-            tracing::warn!(path = "control.md", "cache: failed to warm an entry");
-            methods
-                .entry_new(new_params("Quiet Warm-up"))
-                .expect("entry_new failed");
-        });
-
-        let captured = events
-            .iter()
-            .filter(|fields| fields.iter().any(|(k, _)| k == "path"))
-            .count();
-        assert!(
-            captured >= 1,
-            "the recording subscriber must capture what this thread logs; got: {events:?}"
+        assert_eq!(
+            calls.len(),
+            2,
+            "a retitle writes the file, then moves it: write batch, then the rename batch"
         );
-
-        // Both warn helpers' wordings: a failed warm-up (`warn_upsert`) and a
-        // connection that would not open (`warn_conn_open`).
-        let noise: Vec<&Vec<(String, String)>> = events
-            .iter()
-            .filter(|fields| {
-                fields.iter().any(|(k, _)| k == "path")
-                    && fields
-                        .iter()
-                        .any(|(_, v)| v.contains("failed to warm") || v.contains("was not warmed"))
-            })
-            // …minus the control's own warning, which is expected to be there.
-            .filter(|fields| !fields.iter().any(|(_, v)| v.contains("control.md")))
-            .collect();
+        assert_eq!(
+            calls[0],
+            vec![old_path.clone()],
+            "the write notifies the entry's path"
+        );
+        assert_eq!(
+            calls[1],
+            vec![old_path.clone(), calls[1][1].clone()],
+            "the rename batch carries old and new"
+        );
+        assert_eq!(
+            calls[1][1].with_file_name(""),
+            old_path.with_file_name(""),
+            "the rename stays in the same directory"
+        );
+        assert_ne!(calls[1][1], old_path, "and the file moved");
         assert!(
-            noise.is_empty(),
-            "a warm-up that succeeded must not warn; got: {noise:?}"
+            calls[1][1].to_string_lossy().contains("renamed_title.md"),
+            "the new filename carries the new slug: {:?}",
+            calls[1][1]
         );
     }
 
@@ -1065,6 +1032,80 @@ mod tests {
         assert_eq!(*calls, vec![vec![path]]);
     }
 
+    /// `entry_get`'s JSON, parsed back into an `Entry` — the same trip a
+    /// client makes between the two calls.
+    fn get_entry_json(methods: &JournalMethods, path: &std::path::Path) -> Entry {
+        let json = methods
+            .entry_get(sapphire_journal_api::EntryGetParams {
+                entry: EntryRef::Path(path.to_path_buf()),
+            })
+            .expect("entry_get failed");
+        serde_json::from_str(&json).expect("entry_get's JSON parses as an Entry")
+    }
+
+    /// A save whose content is already on disk and whose fix has nothing to
+    /// sync lands nothing: the file is not rewritten and no notification is
+    /// sent (#326).
+    #[test]
+    fn entry_save_of_an_unchanged_entry_does_not_notify() {
+        let (_dir, methods) = test_methods();
+        let (obs, observed) = observer();
+        let methods = methods.with_write_observer(obs);
+
+        let msg = methods
+            .entry_new(new_params("Save Me"))
+            .expect("entry_new failed");
+        let path = path_from_created_message(&msg);
+        let entry = get_entry_json(&methods, &path);
+        observed.lock().unwrap().clear(); // isolate the save below
+
+        let saved = methods
+            .entry_save(EntrySaveParams { entry })
+            .expect("entry_save failed");
+        assert_eq!(saved, path.display().to_string());
+
+        let calls = observed.lock().unwrap();
+        assert!(
+            calls.is_empty(),
+            "a save that landed nothing must not notify: {calls:?}"
+        );
+    }
+
+    /// A save whose content really changed writes the file and notifies —
+    /// once, through the observer riding the fix itself.
+    #[test]
+    fn entry_save_of_a_changed_entry_notifies_once() {
+        let (_dir, methods) = test_methods();
+        let (obs, observed) = observer();
+        let methods = methods.with_write_observer(obs);
+
+        let msg = methods
+            .entry_new(new_params("Save Me Too"))
+            .expect("entry_new failed");
+        let path = path_from_created_message(&msg);
+        let mut entry: Entry = get_entry_json(&methods, &path);
+        // The body *and* the title: `entry_new` creates an entry with an
+        // empty body, and the save must land a real content change. The
+        // title change renames the file, so the notification is the pair
+        // [final_path, old_path, final_path].
+        entry.body = "a different body".to_owned();
+        let id = entry.id();
+        entry.frontmatter.title = "Save Me Too, Changed".to_owned();
+        let renamed = path.with_file_name(entry_filename(id, &entry.frontmatter.title));
+        observed.lock().unwrap().clear(); // isolate the save below
+
+        methods
+            .entry_save(EntrySaveParams { entry })
+            .expect("entry_save failed");
+
+        let calls = observed.lock().unwrap();
+        assert_eq!(
+            *calls,
+            vec![vec![path.clone(), renamed]],
+            "the write and the rename merge into one batch: the old and the new path"
+        );
+    }
+
     #[test]
     fn entry_remove_notifies_the_removed_path() {
         let (_dir, methods) = test_methods();
@@ -1099,3 +1140,60 @@ mod tests {
         assert_eq!(msg, "rebuilt: 1 entries indexed");
     }
 }
+
+/// The MCP write paths warm the cache through `warn_upsert` /
+/// `warn_conn_open`, which log through `tracing`. This is the call-site
+/// half of the #386 coverage: the core crate's copy of the recording
+/// subscriber asserts the helpers log; this asserts the MCP call sites
+/// actually reach them, and that the recording captures this thread's
+/// warnings at all (the positive control).
+#[cfg(test)]
+mod warm_logging_tests {
+    use super::tests::{new_params, test_methods};
+    use super::*;
+
+    #[test]
+    fn a_failed_warm_up_on_the_mcp_path_is_logged() {
+        let (_dir, methods) = test_methods();
+
+        let events = recording_subscriber::with_recording(|| {
+            // Positive control: a warning logged on this same thread must be
+            // captured. Without it the assertion below could pass vacuously —
+            // an empty recording looks exactly like "nothing warned".
+            tracing::warn!(path = "control.md", "cache: failed to warm an entry");
+            methods
+                .entry_new(new_params("Quiet Warm-up"))
+                .expect("entry_new failed");
+        });
+
+        let captured = events
+            .iter()
+            .filter(|fields| fields.iter().any(|(k, _)| k == "path"))
+            .count();
+        assert!(
+            captured >= 1,
+            "the recording subscriber must capture what this thread logs; got: {events:?}"
+        );
+
+        // The warm-up helpers' wordings: a failed warm-up (`warn_upsert`)
+        // and a connection that would not open (`warn_conn_open`).
+        let noise: Vec<&Vec<(String, String)>> = events
+            .iter()
+            .filter(|fields| {
+                fields.iter().any(|(k, _)| k == "path")
+                    && fields
+                        .iter()
+                        .any(|(_, v)| v.contains("failed to warm") || v.contains("was not warmed"))
+            })
+            // …minus the control's own warning, which is expected to be there.
+            .filter(|fields| !fields.iter().any(|(_, v)| v.contains("control.md")))
+            .collect();
+        assert!(
+            noise.is_empty(),
+            "the quiet warm-up must not warn; got: {noise:?}"
+        );
+    }
+}
+#[cfg(test)]
+#[path = "../tests/recording_subscriber.rs"]
+mod recording_subscriber;
