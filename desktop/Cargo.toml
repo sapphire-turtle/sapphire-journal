@@ -6,6 +6,7 @@ version = "0.19.0"
 authors = ["fluo10 <fluo10@fireturtle.net>"]
 edition.workspace = true
 description.workspace = true
+readme = "README.md"
 license-file = "LICENSE"
 repository.workspace = true
 publish = false
