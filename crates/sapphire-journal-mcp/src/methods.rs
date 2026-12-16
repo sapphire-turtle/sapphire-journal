@@ -953,6 +953,11 @@ mod tests {
                 .expect("entry_list")
         };
 
+        // The selector is what makes the difference: with it off, neither task
+        // is in the period by any timestamp field.
+        let off = list(false);
+        assert!(!off.contains("inside"), "no selector, no match: {off}");
+
         let on = list(true);
         assert!(
             on.contains("inside"),
