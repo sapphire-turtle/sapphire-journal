@@ -505,7 +505,9 @@ pub fn list_entries_from_cache(conn: &Connection) -> Result<Vec<crate::entry::En
 pub fn remove_from_cache(conn: &Connection, path: &Path) -> Result<()> {
     // Lossy on purpose: a non-UTF-8 path was never cached (sync_cache and
     // upsert_entry_from_path skip it), so this can only match nothing or a
-    // pre-fix lossy row — deleting the latter is the desired cleanup.
+    // pre-fix lossy row — deleting the latter is the desired cleanup. (The
+    // one exotic exception: a cached path literally containing U+FFFD would
+    // also match a lossy conversion of a distinct non-UTF-8 path.)
     let path_str = path.to_string_lossy();
     conn.execute("DELETE FROM entries WHERE path = ?1", [path_str.as_ref()])?;
     remove_stamp(conn, path_str.as_ref())
