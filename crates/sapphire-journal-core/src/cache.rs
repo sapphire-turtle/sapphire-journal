@@ -949,11 +949,15 @@ mod tests {
     /// A path that is not valid UTF-8 must not be cached: the stored `TEXT`
     /// would carry `U+FFFD` and never match the real file again. `sync_cache`
     /// and `upsert_entry_from_path` warn and skip it instead.
-    #[cfg(unix)]
+    ///
+    /// Gated to Linux: macOS/APFS rejects `0xFF` in a file name outright
+    /// (EINVAL), and Windows has no `OsStringExt::from_vec`. The behaviour is
+    /// platform-independent — `Path::to_str()` is the only check.
+    #[cfg(target_os = "linux")]
     #[test]
     fn non_utf8_path_is_skipped_not_cached() {
-        let tmp = tempfile::tempdir().unwrap();
         use std::os::unix::ffi::OsStringExt as _;
+        let tmp = tempfile::tempdir().unwrap();
         let bad_name = std::ffi::OsString::from_vec(vec![b'b', b'a', b'd', 0xFF, b'.', b'm', b'd']);
         let bad_path = tmp.path().join(&bad_name);
         // A parseable entry file at the bad path, so the only reason it is
@@ -984,7 +988,8 @@ mod tests {
     /// `sync_cache` against a real journal: a non-UTF-8 file is warned about
     /// and never cached, and a pre-fix lossy row for it is purged on the next
     /// sync (the delete loop only ever sees valid UTF-8 disk paths).
-    #[cfg(unix)]
+    /// Linux-gated for the same reason as above.
+    #[cfg(target_os = "linux")]
     #[test]
     fn sync_cache_skips_non_utf8_and_purges_a_stale_lossy_row() {
         use std::os::unix::ffi::OsStringExt as _;
