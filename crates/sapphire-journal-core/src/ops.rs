@@ -110,7 +110,9 @@ impl FromStr for SortOrder {
 ///   a date-only `due` counts until 23:59:59 of that day.
 /// - `task_due`: `due` falls inside the period (a date-only `due` counts for that
 ///   whole day).  Unlike `task_overdue` this says nothing about whether the task is
-///   closed — it is a date window, not a lateness claim.
+///   closed — it is a date window, not a lateness claim.  Without a period it means
+///   "has a due date"; under `Period::None`, as for every selector, it matches tasks
+///   with no due date.
 /// - `task_in_progress`: `closed_at` absent **and** `started_at ≤ period_end` (or set).
 /// - `task_unstarted`: `started_at` and `closed_at` both absent; period is not applied.
 #[derive(Debug, Default, Clone)]
@@ -270,15 +272,25 @@ impl EntryFilter {
                     }
                 }
 
-                // task_due: due inside the period, closed or not
-                if self.fields.task_due
-                    && let Period::Range(start, end) = p
-                {
-                    let due_in_period = entry.frontmatter.task.as_ref().is_some_and(|t| {
-                        t.due.is_some_and(|due| {
-                            due.start_bound() <= *end && due.end_bound() >= *start
-                        })
-                    });
+                // task_due: due inside the period, closed or not. Under
+                // `Period::None` the same rule as every other selector applies
+                // — match where the field is absent — so this matches a task
+                // with no due date rather than nothing at all.
+                if self.fields.task_due {
+                    let due_in_period = match p {
+                        Period::Range(start, end) => {
+                            entry.frontmatter.task.as_ref().is_some_and(|t| {
+                                t.due.is_some_and(|due| {
+                                    due.start_bound() <= *end && due.end_bound() >= *start
+                                })
+                            })
+                        }
+                        Period::None => entry
+                            .frontmatter
+                            .task
+                            .as_ref()
+                            .is_some_and(|t| t.due.is_none()),
+                    };
                     if due_in_period {
                         labels.push(MatchFlag::TaskDue);
                     }
@@ -1549,7 +1561,7 @@ mod tests {
         let mut task = open_task();
         task.due = Some(DateOrTime::Date(day(8)));
         let with_due = header(Some(task), None, now());
-        let no_due = header(None, None, now());
+        let no_due = header(Some(open_task()), None, now());
         let f = EntryFilter {
             period: None,
             fields: FieldSelector {
@@ -1562,6 +1574,76 @@ mod tests {
         assert!(
             !f.matches(&no_due).0,
             "a task without a due date does not match"
+        );
+    }
+
+    #[test]
+    fn task_due_under_period_none_matches_a_task_with_no_due() {
+        // `Period::None` means "the field is absent" for every selector, so
+        // `task_due` follows the same rule rather than matching nothing.
+        let with_due = {
+            let mut t = open_task();
+            t.due = Some(DateOrTime::Date(day(8)));
+            header(Some(t), None, now())
+        };
+        let no_due = header(Some(open_task()), None, now());
+        let f = EntryFilter {
+            period: Some(Period::None),
+            fields: FieldSelector {
+                task_due: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(!f.matches(&with_due).0, "a task with a due is not absent");
+        assert!(f.matches(&no_due).0, "a task without a due matches");
+    }
+
+    #[test]
+    fn task_due_labels_the_match() {
+        let mut task = open_task();
+        task.due = Some(DateOrTime::Date(day(8)));
+        let h = header(Some(task), None, now());
+        let f = EntryFilter {
+            period: Some(today_period()),
+            fields: FieldSelector {
+                task_due: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let (include, labels) = f.matches(&h);
+        assert!(include);
+        assert_eq!(labels, vec![MatchFlag::TaskDue], "the match is labelled");
+    }
+
+    #[test]
+    fn task_due_bounds_are_inclusive_at_both_ends() {
+        // A due just outside either end does not match; one exactly on an end does.
+        let mk = |due: DateOrTime| {
+            let mut t = open_task();
+            t.due = Some(due);
+            header(Some(t), None, now())
+        };
+        let f = EntryFilter {
+            period: Some(today_period()),
+            fields: FieldSelector {
+                task_due: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(
+            f.matches(&mk(DateOrTime::Date(day(8)))).0,
+            "the period's own day"
+        );
+        assert!(
+            !f.matches(&mk(DateOrTime::Date(day(7)))).0,
+            "the day before the period"
+        );
+        assert!(
+            !f.matches(&mk(DateOrTime::Date(day(9)))).0,
+            "the day after the period"
         );
     }
 

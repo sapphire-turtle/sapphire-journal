@@ -875,6 +875,107 @@ mod tests {
         assert!(matches!(back.parent, UpdateOption::Set(EntryRef::Title(t)) if t == "p"));
     }
 
+    /// The MCP path parses the same date shapes the CLI does: a bare date stays a
+    /// date, a date with a time becomes a moment, and a malformed value is an
+    /// error rather than a silently dropped field.
+    #[test]
+    fn entry_new_parses_date_shapes_and_rejects_a_malformed_one() {
+        let (_dir, methods) = test_methods();
+
+        let created = methods
+            .entry_new(EntryNewParams {
+                title: Some("d".to_owned()),
+                task_due: Some("2026-11-08".to_owned()),
+                event_start: Some("2026-11-08T09:00".to_owned()),
+                ..Default::default()
+            })
+            .expect("entry_new with valid dates");
+        let path = path_from_created_message(&created);
+
+        let json = methods
+            .entry_get(EntryGetParams {
+                entry: EntryRef::Path(path.clone()),
+            })
+            .expect("entry_get");
+        let entry: Entry = serde_json::from_str(&json).expect("entry_get is an Entry");
+        let task = entry.frontmatter.task.expect("a task was written");
+        assert!(
+            task.due.unwrap().is_date(),
+            "a bare date stays an all-day date"
+        );
+        let event = entry.frontmatter.event.expect("an event was written");
+        assert!(
+            !event.start.is_date(),
+            "a date with a time becomes a moment"
+        );
+
+        let bad = methods.entry_new(EntryNewParams {
+            title: Some("b".to_owned()),
+            task_due: Some("not-a-date".to_owned()),
+            ..Default::default()
+        });
+        assert!(bad.is_err(), "a malformed due is rejected: {bad:?}");
+    }
+
+    /// `task_due` reaches the filter through the MCP parameters, and behaves as
+    /// the selector it is documented to be: a due inside the period matches,
+    /// one outside does not, and a closed task still matches.
+    #[test]
+    fn entry_list_task_due_matches_through_the_mcp_parameters() {
+        let (_dir, methods) = test_methods();
+
+        let inside = methods
+            .entry_new(EntryNewParams {
+                title: Some("inside".to_owned()),
+                task_due: Some("2026-11-08".to_owned()),
+                task_status: Some("open".to_owned()),
+                ..Default::default()
+            })
+            .expect("entry_new inside");
+        let inside_path = path_from_created_message(&inside);
+
+        methods
+            .entry_new(EntryNewParams {
+                title: Some("outside".to_owned()),
+                task_due: Some("2026-12-20".to_owned()),
+                task_status: Some("open".to_owned()),
+                ..Default::default()
+            })
+            .expect("entry_new outside");
+
+        let list = |task_due: bool| {
+            methods
+                .entry_list(EntryListParams {
+                    period: Some("2026-11-08".to_owned()),
+                    task_due: Some(task_due),
+                    ..Default::default()
+                })
+                .expect("entry_list")
+        };
+
+        let on = list(true);
+        assert!(
+            on.contains("inside"),
+            "a due inside the period matches: {on}"
+        );
+        assert!(!on.contains("outside"), "a due outside does not: {on}");
+
+        // Closing it does not remove it from `task_due`, which is the difference
+        // from `task_overdue`.
+        methods
+            .entry_modify(EntryModifyParams {
+                entry: EntryRef::Path(inside_path),
+                task_status: Some("done".to_owned()),
+                ..EntryModifyParams::of(EntryRef::Title("inside".to_owned()))
+            })
+            .expect("entry_modify to done");
+        let after = list(true);
+        assert!(
+            after.contains("inside"),
+            "a closed task still matches task_due: {after}"
+        );
+    }
+
     /// One panic under the journal lock must not end the server.
     ///
     /// The state mutex is shared by every call and by the server's periodic

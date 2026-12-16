@@ -68,11 +68,13 @@ impl JournalTools {
     #[tool(
         description = "List journal entries as JSON. \
         Use `period` to specify a time range. \
-        Use field selectors (task_overdue, task_in_progress, event_span, created_at, updated_at) \
+        Use field selectors (task_overdue, task_due, task_in_progress, event_span, created_at, updated_at) \
         to restrict which conditions apply; omitting all selectors applies the period to all \
         timestamp fields (OR). Without a period, field selectors filter entries where that \
         condition is met. event_span uses interval-overlap semantics so in-progress events are \
-        included. task_status and tags are independent AND filters. \
+        included. task_due is a date window — it matches a task whose due falls inside \
+        the period whether or not it is closed, unlike task_overdue. \
+        task_status and tags are independent AND filters. \
         Stale tasks and explicitly hidden entries (`hidden: true`) are excluded from \
         results by default; set `include_stale` / `include_hidden` to restore them.",
         annotations(read_only_hint = true)

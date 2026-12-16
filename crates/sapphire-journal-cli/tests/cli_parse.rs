@@ -239,25 +239,52 @@ fn an_unknown_sort_field_is_rejected_when_the_filter_is_built() {
 }
 
 #[test]
-fn the_new_selectors_reach_the_filter() {
+fn the_new_selectors_reach_the_built_filter() {
+    // Through `build_filter`, not just the clap struct: this pins the
+    // `From<&EntryFilterArgs> for FilterInputs` wiring as well as the flag.
     let filter = filter_args(&["today", "--task-due", "--task-overdue"]);
-    assert!(filter.task_due, "--task-due sets the selector");
-    assert!(filter.task_overdue, "--task-overdue still sets its own");
+    let built = sapphire_journal_core::text_input::filter::build_filter((&filter).into())
+        .expect("valid filter");
+    assert!(built.fields.task_due, "--task-due sets the selector");
+    assert!(
+        built.fields.task_overdue,
+        "--task-overdue still sets its own"
+    );
 
     let plain = filter_args(&["today"]);
-    assert!(!plain.task_due, "no flag, no selector");
-    assert!(!plain.task_overdue);
+    let built = sapphire_journal_core::text_input::filter::build_filter((&plain).into())
+        .expect("valid filter");
+    assert!(!built.fields.task_due, "no flag, no selector");
+    assert!(!built.fields.task_overdue);
 }
 
 #[test]
-fn a_period_and_all_periods_are_mutually_exclusive_by_construction() {
-    // `list_params` requires one of the two; clap itself takes both, so the
-    // check is pinned here rather than at parse time.
-    let filter = filter_args(&["today"]);
-    assert!(filter.period.is_some());
-    assert!(!filter.all_periods);
+fn a_period_is_required_unless_all_periods_is_given() {
+    // Neither clap nor `list_params` treats the two as mutually exclusive —
+    // passing both is accepted and the period wins. What *is* enforced is that
+    // one of them must be present, so a bare `entry list` is an error. Pinned
+    // here because the rule lives in `list_params`, not at the clap layer.
+    let with_period = filter_args(&["today"]);
+    assert!(with_period.period.is_some());
+    assert!(!with_period.all_periods);
 
     let all = filter_args(&["--all-periods"]);
     assert!(all.period.is_none());
     assert!(all.all_periods);
+
+    let neither = filter_args(&[]);
+    assert!(neither.period.is_none() && !neither.all_periods);
+    let err = sapphire_journal_cli::commands::entry::list_params(&neither)
+        .expect_err("no period and no --all-periods is rejected");
+    assert!(
+        err.to_string().contains("PERIOD is required"),
+        "the error says what to pass: {err}"
+    );
+
+    // Both at once is accepted — the period wins, `--all-periods` is ignored.
+    let both = filter_args(&["today", "--all-periods"]);
+    assert!(
+        sapphire_journal_cli::commands::entry::list_params(&both).is_ok(),
+        "passing both is not an error"
+    );
 }

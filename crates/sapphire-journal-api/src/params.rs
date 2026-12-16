@@ -37,7 +37,8 @@ pub struct EntryListParams {
 
     /// Include tasks whose due date falls within the period, whether or not they are
     /// closed. Unlike task_overdue this is a date window, not a lateness claim.
-    /// Without period: include every task that has a due date set.
+    /// Without period: include every task that has a due date set. Under
+    /// period `none`, the same rule as the other selectors — tasks with no due date.
     pub task_due: Option<bool>,
 
     /// Include incomplete tasks that were started within (or before) the period.
@@ -59,18 +60,18 @@ pub struct EntryListParams {
     pub updated_at: Option<bool>,
 
     /// AND filter: include only entries whose task status matches one of these values.
-    /// Provide as an array, e.g. ["open", "in_progress"]
+    /// Provide as an array, e.g. open, in_progress
     pub task_status: Option<Vec<String>>,
 
     /// AND filter: include only entries that have ALL of these tags.
-    /// Provide as an array, e.g. ["work", "urgent"]
+    /// Provide as an array, e.g. work, urgent
     pub tags: Option<Vec<String>>,
 
     /// Field to sort results by.
     /// Accepted values: id | title | task_status | created_at | updated_at | task_due | event_start | event_end
     pub sort_by: Option<String>,
 
-    /// Sort direction: "asc" (default) or "desc"
+    /// Sort direction: asc (default) or desc
     pub sort_order: Option<String>,
 
     /// Include stale (long-neglected) tasks, which are excluded from results by
@@ -102,17 +103,17 @@ pub struct EntryNewParams {
     pub slug: Option<String>,
     /// Tags as comma-separated string (e.g. work,project)
     pub tags: Option<String>,
-    /// Date or date and time, YYYY-MM-DD for an all-day value or YYYY-MM-DDTHH:MM for a moment; an offset may follow the time (YYYY-MM-DDTHH:MM:SS+09:00) and a time without one is read in the server's time zone. Surrounding spaces are ignored.
+    /// Task due date. Date or date and time: YYYY-MM-DD is an all-day value, YYYY-MM-DDTHH:MM is a moment; a trailing offset is accepted and a time without one is read in the server's time zone. Surrounding spaces are ignored.
     pub task_due: Option<String>,
     /// Task status (open | in_progress | done | cancelled | archived)
     pub task_status: Option<String>,
-    /// Date or date and time, YYYY-MM-DD for an all-day value or YYYY-MM-DDTHH:MM for a moment; an offset may follow the time (YYYY-MM-DDTHH:MM:SS+09:00) and a time without one is read in the server's time zone. Surrounding spaces are ignored.
+    /// Task start date and time; set automatically when the status becomes in_progress. Date and time: YYYY-MM-DDTHH:MM, with optional seconds and a trailing offset; a time without an offset is read in the server's time zone, and a bare YYYY-MM-DD is that day's midnight. Surrounding spaces are ignored.
     pub task_started_at: Option<String>,
-    /// Date or date and time, YYYY-MM-DD for an all-day value or YYYY-MM-DDTHH:MM for a moment; an offset may follow the time (YYYY-MM-DDTHH:MM:SS+09:00) and a time without one is read in the server's time zone. Surrounding spaces are ignored.
+    /// Task close date and time; set automatically when the status becomes done, cancelled or archived. Date and time: YYYY-MM-DDTHH:MM, with optional seconds and a trailing offset; a time without an offset is read in the server's time zone, and a bare YYYY-MM-DD is that day's midnight. Surrounding spaces are ignored.
     pub task_closed_at: Option<String>,
-    /// Date or date and time, YYYY-MM-DD for an all-day value or YYYY-MM-DDTHH:MM for a moment; an offset may follow the time (YYYY-MM-DDTHH:MM:SS+09:00) and a time without one is read in the server's time zone. Surrounding spaces are ignored.
+    /// Event start. Date or date and time: YYYY-MM-DD is an all-day value, YYYY-MM-DDTHH:MM is a moment; a trailing offset is accepted and a time without one is read in the server's time zone. Surrounding spaces are ignored.
     pub event_start: Option<String>,
-    /// Date or date and time, YYYY-MM-DD for an all-day value or YYYY-MM-DDTHH:MM for a moment; an offset may follow the time (YYYY-MM-DDTHH:MM:SS+09:00) and a time without one is read in the server's time zone. Surrounding spaces are ignored.
+    /// Event end. Date or date and time: YYYY-MM-DD is an all-day value, YYYY-MM-DDTHH:MM is a moment; a trailing offset is accepted and a time without one is read in the server's time zone. Surrounding spaces are ignored.
     pub event_end: Option<String>,
     /// Hide the entry from default list/tree results (true) or reveal it (false).
     pub hidden: Option<bool>,
@@ -132,17 +133,17 @@ pub struct EntryModifyParams {
     pub slug: Option<String>,
     /// New tags as comma-separated string. Pass empty string to clear all tags.
     pub tags: Option<String>,
-    /// Date or date and time, YYYY-MM-DD for an all-day value or YYYY-MM-DDTHH:MM for a moment; an offset may follow the time (YYYY-MM-DDTHH:MM:SS+09:00) and a time without one is read in the server's time zone. Surrounding spaces are ignored.
+    /// Task due date. Date or date and time: YYYY-MM-DD is an all-day value, YYYY-MM-DDTHH:MM is a moment; a trailing offset is accepted and a time without one is read in the server's time zone. Surrounding spaces are ignored.
     pub task_due: Option<String>,
     /// Task status (open | in_progress | done | cancelled | archived)
     pub task_status: Option<String>,
-    /// Date or date and time, YYYY-MM-DD for an all-day value or YYYY-MM-DDTHH:MM for a moment; an offset may follow the time (YYYY-MM-DDTHH:MM:SS+09:00) and a time without one is read in the server's time zone. Surrounding spaces are ignored.
+    /// Task start date and time; set automatically when the status becomes in_progress. Date and time: YYYY-MM-DDTHH:MM, with optional seconds and a trailing offset; a time without an offset is read in the server's time zone, and a bare YYYY-MM-DD is that day's midnight. Surrounding spaces are ignored.
     pub task_started_at: Option<String>,
-    /// Date or date and time, YYYY-MM-DD for an all-day value or YYYY-MM-DDTHH:MM for a moment; an offset may follow the time (YYYY-MM-DDTHH:MM:SS+09:00) and a time without one is read in the server's time zone. Surrounding spaces are ignored.
+    /// Task close date and time; set automatically when the status becomes done, cancelled or archived. Date and time: YYYY-MM-DDTHH:MM, with optional seconds and a trailing offset; a time without an offset is read in the server's time zone, and a bare YYYY-MM-DD is that day's midnight. Surrounding spaces are ignored.
     pub task_closed_at: Option<String>,
-    /// Date or date and time, YYYY-MM-DD for an all-day value or YYYY-MM-DDTHH:MM for a moment; an offset may follow the time (YYYY-MM-DDTHH:MM:SS+09:00) and a time without one is read in the server's time zone. Surrounding spaces are ignored.
+    /// Event start. Date or date and time: YYYY-MM-DD is an all-day value, YYYY-MM-DDTHH:MM is a moment; a trailing offset is accepted and a time without one is read in the server's time zone. Surrounding spaces are ignored.
     pub event_start: Option<String>,
-    /// Date or date and time, YYYY-MM-DD for an all-day value or YYYY-MM-DDTHH:MM for a moment; an offset may follow the time (YYYY-MM-DDTHH:MM:SS+09:00) and a time without one is read in the server's time zone. Surrounding spaces are ignored.
+    /// Event end. Date or date and time: YYYY-MM-DD is an all-day value, YYYY-MM-DDTHH:MM is a moment; a trailing offset is accepted and a time without one is read in the server's time zone. Surrounding spaces are ignored.
     pub event_end: Option<String>,
     /// Hide the entry from default list/tree results (true) or reveal it (false).
     /// Omit to leave the existing value unchanged.

@@ -51,7 +51,8 @@ pub struct EntryFilterArgs {
 
     /// Include tasks whose due date falls within the period, closed or not.
     /// Unlike --task-overdue this is a date window, not a lateness claim.
-    /// Without --period: include every task that has a due date set.
+    /// Without --period: include every task that has a due date set. With
+    /// PERIOD `none`: tasks that have no due date.
     #[arg(long)]
     pub task_due: bool,
 
@@ -108,7 +109,11 @@ pub struct EntryFilterArgs {
 
 /// The server's list parameters for `args`, checked here first so that a
 /// mistyped period fails before anything is sent.
-fn list_params(args: &EntryFilterArgs) -> Result<EntryListParams> {
+///
+/// `pub` for the parse tests: the PERIOD / `--all-periods` rule lives here
+/// rather than at the clap layer, so it is this function that has to be
+/// called to pin it.
+pub fn list_params(args: &EntryFilterArgs) -> Result<EntryListParams> {
     if args.period.is_none() && !args.all_periods {
         bail!(
             "PERIOD is required (e.g. `today`, `this_week`, `2026-03-15`), \
