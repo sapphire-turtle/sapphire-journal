@@ -32,6 +32,7 @@
 //! - **DB version ≠ app version**: returns [`Error::CacheSchemaTooNew`].
 
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
 };
@@ -229,6 +230,17 @@ fn wipe_db_files(db_path: &Path) {
     }
 }
 
+/// The path as it is stored in the cache, or `None` when it is not valid
+/// UTF-8.
+///
+/// The cache stores paths as SQLite `TEXT`, which is UTF-8 by definition.
+/// `to_string_lossy()` would replace the malformed bytes with `U+FFFD`, and
+/// the stored path would no longer match the real file — update detection
+/// would silently break for that entry. Callers warn and skip instead.
+fn cache_path_str(path: &Path) -> Option<Cow<'_, str>> {
+    path.to_str().map(Cow::Borrowed)
+}
+
 /// Incrementally sync the cache against the journal's `.md` files.
 ///
 /// Files whose mtime changed or whose path is new are re-parsed and upserted.
@@ -236,10 +248,18 @@ fn wipe_db_files(db_path: &Path) {
 ///
 pub fn sync_cache(journal: &Journal, conn: &Connection) -> Result<()> {
     let disk_files = collect_stamps(journal);
-    let disk_paths: HashSet<String> = disk_files
-        .iter()
-        .map(|(p, _)| p.to_string_lossy().into_owned())
-        .collect();
+    let mut disk_paths: HashSet<String> = HashSet::new();
+    for (p, _) in &disk_files {
+        match cache_path_str(p) {
+            Some(s) => {
+                disk_paths.insert(s.into_owned());
+            }
+            None => eprintln!(
+                "warn: skipping non-UTF-8 path (not cached): {}",
+                p.display()
+            ),
+        }
+    }
 
     let db_files = stored_stamps(conn)?;
 
@@ -255,7 +275,10 @@ pub fn sync_cache(journal: &Journal, conn: &Connection) -> Result<()> {
 
     // ── upsert new / modified files ──────────────────────────────────────────
     for (path, mtime) in &disk_files {
-        let path_str = path.to_string_lossy();
+        let Some(path_str) = cache_path_str(path) else {
+            // Already warned about in the disk_paths pass above.
+            continue;
+        };
         let needs_update = db_files
             .get(path_str.as_ref())
             .is_none_or(|&stored| stored != *mtime);
@@ -265,7 +288,13 @@ pub fn sync_cache(journal: &Journal, conn: &Connection) -> Result<()> {
                 Ok(entry) => {
                     let entry = increment_until_free(conn, entry)?;
                     let final_stamp = file_stamp(&entry.path);
-                    let final_str = entry.path.to_string_lossy();
+                    let Some(final_str) = cache_path_str(&entry.path) else {
+                        eprintln!(
+                            "warn: skipping non-UTF-8 path (not cached): {}",
+                            entry.path.display()
+                        );
+                        continue;
+                    };
                     upsert_stamp(conn, final_str.as_ref(), final_stamp)?;
                     upsert_entry(conn, &entry)?;
                 }
@@ -487,7 +516,13 @@ pub fn upsert_entry_from_path(conn: &Connection, path: &Path) -> Result<()> {
     let entry = read_entry(path)?;
     let entry = increment_until_free(conn, entry)?;
     let mtime = file_stamp(&entry.path);
-    let path_str = entry.path.to_string_lossy();
+    let Some(path_str) = cache_path_str(&entry.path) else {
+        eprintln!(
+            "warn: skipping non-UTF-8 path (not cached): {}",
+            entry.path.display()
+        );
+        return Ok(());
+    };
     upsert_stamp(conn, path_str.as_ref(), mtime)?;
     upsert_entry(conn, &entry)
 }
@@ -604,7 +639,10 @@ fn increment_until_free(
     mut entry: crate::entry::Entry,
 ) -> Result<crate::entry::Entry> {
     loop {
-        let path_str = entry.path.to_string_lossy();
+        let path_str = match cache_path_str(&entry.path) {
+            Some(s) => s,
+            None => Cow::Owned(entry.path.to_string_lossy().into_owned()),
+        };
         let conflict: Option<String> = conn
             .query_row(
                 "SELECT path FROM entries WHERE id = ?1 AND path != ?2",
@@ -655,7 +693,8 @@ fn collect_stamps(journal: &Journal) -> Vec<(PathBuf, FileStamp)> {
 
 fn upsert_entry(conn: &Connection, entry: &crate::entry::Entry) -> Result<()> {
     let fm = &entry.frontmatter;
-    let path_str = entry.path.to_string_lossy();
+    let path_str = cache_path_str(&entry.path)
+        .unwrap_or_else(|| Cow::Owned(entry.path.to_string_lossy().into_owned()));
 
     conn.execute(
         "INSERT OR REPLACE INTO entries (
@@ -902,5 +941,39 @@ mod tests {
             original_path.exists(),
             "the original entry's file must be untouched"
         );
+    }
+
+    /// A path that is not valid UTF-8 must not be cached: the stored `TEXT`
+    /// would carry `U+FFFD` and never match the real file again. `sync_cache`
+    /// and `upsert_entry_from_path` warn and skip it instead.
+    #[test]
+    fn non_utf8_path_is_skipped_not_cached() {
+        let tmp = tempfile::tempdir().unwrap();
+        use std::os::unix::ffi::OsStringExt as _;
+        let bad_name = std::ffi::OsString::from_vec(vec![b'b', b'a', b'd', 0xFF, b'.', b'm', b'd']);
+        let bad_path = tmp.path().join(&bad_name);
+        // A parseable entry file at the bad path, so the only reason it is
+        // not cached is the path itself.
+        let id = GrainId::now_unix();
+        let entry = Entry {
+            path: bad_path.clone(),
+            frontmatter: frontmatter(id, "bad"),
+            body: String::new(),
+        };
+        write_fixture(&entry);
+        let conn = conn_with_schema();
+        // upsert_entry_from_path: warns, returns Ok, stores nothing.
+        upsert_entry_from_path(&conn, &bad_path).unwrap();
+        let n: i64 = conn
+            .query_row("SELECT COUNT(*) FROM entries", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0, "a non-UTF-8 path must not reach the entries table");
+        // And the path is not silently stored under a lossy name either.
+        let paths: Vec<String> = {
+            let mut st = conn.prepare("SELECT path FROM entries").unwrap();
+            let rows = st.query_map([], |r| r.get(0)).unwrap();
+            rows.collect::<rusqlite::Result<Vec<_>>>().unwrap()
+        };
+        assert!(paths.is_empty(), "no lossy path was stored: {paths:?}");
     }
 }
