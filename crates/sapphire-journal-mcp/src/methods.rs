@@ -313,6 +313,7 @@ fn filter_inputs(p: &EntryListParams) -> core_filter::FilterInputs<'_> {
         period: p.period.as_deref(),
         active: p.active.unwrap_or(false),
         task_overdue: p.task_overdue.unwrap_or(false),
+        task_due: p.task_due.unwrap_or(false),
         task_in_progress: p.task_in_progress.unwrap_or(false),
         task_unstarted: p.task_unstarted.unwrap_or(false),
         event_span: p.event_span.unwrap_or(false),

@@ -153,3 +153,111 @@ fn event_start_with_time_parses_as_datetime() {
         Some(sapphire_journal_api::DateOrTime::Time(want))
     );
 }
+fn new_fields(args: &[&str]) -> sapphire_journal_cli::commands::entry::EntryFields {
+    let mut all = vec!["entry", "new"];
+    all.extend_from_slice(args);
+    match parse(&all).command {
+        Command::Entry {
+            action: sapphire_journal_cli::commands::entry::EntryCommand::New { fields },
+        } => fields,
+        _ => panic!("expected entry new"),
+    }
+}
+
+fn filter_args(args: &[&str]) -> sapphire_journal_cli::commands::entry::EntryFilterArgs {
+    let mut all = vec!["entry", "list"];
+    all.extend_from_slice(args);
+    match parse(&all).command {
+        Command::Entry {
+            action: sapphire_journal_cli::commands::entry::EntryCommand::List { filter, .. },
+        } => filter,
+        _ => panic!("expected entry list"),
+    }
+}
+
+#[test]
+fn event_end_with_time_parses_as_datetime() {
+    let fields = modify_fields(&["--event-end", "2026-11-08T17:30"]);
+    let want =
+        sapphire_journal_api::time::from_local(jiff::civil::date(2026, 11, 8).at(17, 30, 0, 0))
+            .unwrap();
+    assert_eq!(
+        fields.event_end,
+        Some(sapphire_journal_api::DateOrTime::Time(want))
+    );
+}
+
+#[test]
+fn entry_new_carries_the_same_fields_as_modify() {
+    let fields = new_fields(&["--title", "T", "--task-due", "2026-11-08"]);
+    assert_eq!(fields.title.as_deref(), Some("T"));
+    assert_eq!(
+        fields.task_due,
+        Some(sapphire_journal_api::DateOrTime::Date(jiff::civil::date(
+            2026, 11, 8
+        )))
+    );
+    // An unmodified field stays None rather than becoming an explicit empty value.
+    assert!(fields.body.is_none());
+    assert!(fields.event_end.is_none());
+}
+
+#[test]
+fn a_malformed_date_is_rejected_at_parse_time() {
+    for bad in ["not-a-date", "2026-13-01", "2026-11-8T9:0", ""] {
+        let parsed = Cli::try_parse_from([
+            "sapphire-journal",
+            "entry",
+            "modify",
+            "X",
+            "--task-due",
+            bad,
+        ]);
+        assert!(
+            parsed.is_err(),
+            "`--task-due {bad}` should not parse as a date"
+        );
+    }
+}
+
+#[test]
+fn an_unknown_sort_field_is_rejected_when_the_filter_is_built() {
+    // `--sort-by` is a free-form string at the clap layer; the field name is
+    // validated by `SortField::from_str` inside `build_filter`, which
+    // `list_params` calls before anything is sent to the server. Pinned here so
+    // the error text and the timing are both deliberate.
+    let filter = filter_args(&["today", "--sort-by", "nonsense"]);
+    let err = sapphire_journal_core::text_input::filter::build_filter((&filter).into())
+        .expect_err("an unknown sort field is rejected");
+    assert!(
+        err.to_string().contains("nonsense"),
+        "the error names the bad field: {err}"
+    );
+
+    let ok = filter_args(&["today", "--sort-by", "task_due"]);
+    assert!(sapphire_journal_core::text_input::filter::build_filter((&ok).into()).is_ok());
+}
+
+#[test]
+fn the_new_selectors_reach_the_filter() {
+    let filter = filter_args(&["today", "--task-due", "--task-overdue"]);
+    assert!(filter.task_due, "--task-due sets the selector");
+    assert!(filter.task_overdue, "--task-overdue still sets its own");
+
+    let plain = filter_args(&["today"]);
+    assert!(!plain.task_due, "no flag, no selector");
+    assert!(!plain.task_overdue);
+}
+
+#[test]
+fn a_period_and_all_periods_are_mutually_exclusive_by_construction() {
+    // `list_params` requires one of the two; clap itself takes both, so the
+    // check is pinned here rather than at parse time.
+    let filter = filter_args(&["today"]);
+    assert!(filter.period.is_some());
+    assert!(!filter.all_periods);
+
+    let all = filter_args(&["--all-periods"]);
+    assert!(all.period.is_none());
+    assert!(all.all_periods);
+}

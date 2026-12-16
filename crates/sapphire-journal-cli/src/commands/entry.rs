@@ -49,6 +49,12 @@ pub struct EntryFilterArgs {
     #[arg(long)]
     pub task_overdue: bool,
 
+    /// Include tasks whose due date falls within the period, closed or not.
+    /// Unlike --task-overdue this is a date window, not a lateness claim.
+    /// Without --period: include every task that has a due date set.
+    #[arg(long)]
+    pub task_due: bool,
+
     /// Include incomplete tasks that were started within (or before) the period.
     /// Without --period: include all tasks that have started_at set and are not yet closed.
     #[arg(long)]
@@ -115,6 +121,7 @@ fn list_params(args: &EntryFilterArgs) -> Result<EntryListParams> {
         period: args.period.clone(),
         active: flag(args.active),
         task_overdue: flag(args.task_overdue),
+        task_due: flag(args.task_due),
         task_in_progress: flag(args.task_in_progress),
         task_unstarted: flag(args.task_unstarted),
         event_span: flag(args.event_span),
@@ -135,6 +142,7 @@ impl<'a> From<&'a EntryFilterArgs> for core_filter::FilterInputs<'a> {
             period: a.period.as_deref(),
             active: a.active,
             task_overdue: a.task_overdue,
+            task_due: a.task_due,
             task_in_progress: a.task_in_progress,
             task_unstarted: a.task_unstarted,
             event_span: a.event_span,
