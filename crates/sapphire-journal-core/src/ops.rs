@@ -1750,6 +1750,8 @@ mod tests {
     /// duration — a later call cannot point the context at a dropped dir.
     #[test]
     fn create_keeps_date_and_datetime_shapes() {
+        // Repoints the process-global context; cache.rs does too.
+        let _ctx = crate::test_ctx_lock::lock();
         fn create_with_due(title: &str, due: DateOrTime) -> (String, tempfile::TempDir) {
             let tmp = tempfile::tempdir().unwrap();
             // The cache lives under the app context. `set_cache_dir` is

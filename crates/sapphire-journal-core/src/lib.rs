@@ -31,6 +31,8 @@ pub mod parser;
 pub mod period;
 mod sql_id;
 pub mod state;
+#[cfg(test)]
+mod test_ctx_lock;
 #[cfg(feature = "text-input")]
 pub mod text_input;
 pub mod user_config;
