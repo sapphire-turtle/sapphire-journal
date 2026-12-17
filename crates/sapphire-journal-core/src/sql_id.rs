@@ -2,15 +2,18 @@
 //! support (dropped in grain-id 0.17) did, so existing caches read the same.
 
 use grain_id::GrainId;
-use rusqlite::types::{FromSql, FromSqlResult, ToSql, ToSqlOutput, Value, ValueRef};
+use rusqlite::types::{Assign, FromSql, FromSqlResult, ToSql, ValueRef};
 
 /// A [`GrainId`] as an SQLite integer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SqlId(pub GrainId);
 
 impl ToSql for SqlId {
-    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
-        Ok(ToSqlOutput::Owned(Value::Integer(self.0.to_u64() as i64)))
+    // rusqlite 0.44 dropped `ToSqlOutput`: an impl now hands the value to an
+    // `Assign` sink and returns `Result<()>` instead of owning the value.
+    // `assign_int` covers both a statement parameter and a SQL function result.
+    fn to_sql(&self, a: Assign<'_>) -> rusqlite::Result<()> {
+        a.assign_int(self.0.to_u64() as i64)
     }
 }
 
