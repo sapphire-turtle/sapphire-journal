@@ -592,7 +592,7 @@ impl JournalMethods {
                 let path = ops::resolve_entry(&p.entry, &conn)?;
                 // The core path notifies through the observer (#326).
                 ops::remove_entry(&path, self.observer())?;
-                let _ = cache::remove_from_cache(&conn, &path);
+                cache::warn_remove(&conn, &path);
                 Ok(path)
             })?;
             Ok(format!("removed: {}", path.display()))
@@ -706,6 +706,18 @@ impl JournalMethods {
                 let (final_path_opt, _) = ops::fix_entry(&entry.path, self.observer())?;
                 let final_path = final_path_opt.unwrap_or_else(|| entry.path.clone());
                 let _ = written;
+                // The observer notifies the search index, not the SQLite
+                // cache, so this path warms it itself — and a save that
+                // renamed the file leaves the old path's row to drop too.
+                match s.open_conn() {
+                    Ok(conn) => {
+                        cache::warn_upsert(&conn, &final_path);
+                        if final_path != entry.path {
+                            cache::warn_remove(&conn, &entry.path);
+                        }
+                    }
+                    Err(e) => cache::warn_conn_open("entry_save", e),
+                }
                 Ok(final_path)
             })?;
             Ok(final_path.display().to_string())
@@ -1456,6 +1468,86 @@ mod tests {
 
         let calls = observed.lock().unwrap();
         assert_eq!(*calls, vec![vec![path]]);
+    }
+
+    /// `entry_remove` must drop the removed file's cache row, not just the
+    /// file: a leftover row is what makes `entry_list` keep reporting an
+    /// entry that is gone. This is the call site #386 is about, so it is
+    /// pinned here rather than left to the helper's own unit test.
+    #[test]
+    fn entry_remove_drops_the_cache_row() {
+        let (_dir, methods) = test_methods();
+
+        let msg = methods
+            .entry_new(new_params("Doomed Cache Row"))
+            .expect("entry_new failed");
+        let path = path_from_created_message(&msg);
+
+        let before = methods
+            .cache_info(EmptyParams {})
+            .expect("cache_info failed");
+        assert!(
+            before.contains("entries: 1"),
+            "entry_new must have warmed the cache: {before}"
+        );
+
+        methods
+            .entry_remove(EntryRemoveParams {
+                entry: EntryRef::Path(path.clone()),
+            })
+            .expect("entry_remove failed");
+
+        let after = methods
+            .cache_info(EmptyParams {})
+            .expect("cache_info failed");
+        assert!(
+            after.contains("entries: 0"),
+            "entry_remove must drop the cache row: {after}"
+        );
+    }
+
+    /// `entry_save` warms the cache for the file it wrote. It has no MCP
+    /// tool, so nothing else exercises its warm-up — and the observer it
+    /// rides on updates the search index, not the SQLite cache.
+    #[test]
+    fn entry_save_warms_the_cache_for_its_own_path() {
+        let (_dir, methods) = test_methods();
+
+        let msg = methods
+            .entry_new(new_params("Saved Entry"))
+            .expect("entry_new failed");
+        let path = path_from_created_message(&msg);
+
+        // Drop the row `entry_new` warmed, so the save's warm-up is the only
+        // thing that can put it back.
+        methods
+            .with_state(|s| {
+                let conn = s.open_conn()?;
+                cache::remove_from_cache(&conn, &path)?;
+                Ok(())
+            })
+            .expect("failed to drop the cache row");
+        let dropped = methods
+            .cache_info(EmptyParams {})
+            .expect("cache_info failed");
+        assert!(
+            dropped.contains("entries: 0"),
+            "the row must be gone before the save: {dropped}"
+        );
+
+        let mut entry: Entry = get_entry_json(&methods, &path);
+        entry.body = "a body the save must cache".to_owned();
+        methods
+            .entry_save(EntrySaveParams { entry })
+            .expect("entry_save failed");
+
+        let after = methods
+            .cache_info(EmptyParams {})
+            .expect("cache_info failed");
+        assert!(
+            after.contains("entries: 1"),
+            "entry_save must warm the cache for the path it wrote: {after}"
+        );
     }
 
     #[test]

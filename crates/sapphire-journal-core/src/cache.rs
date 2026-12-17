@@ -559,8 +559,8 @@ pub fn warn_upsert(conn: &Connection, path: &Path) {
 /// so a failure here must not fail the operation either — but an unlogged
 /// skip is the same silent path, one step earlier, so it is logged too.
 /// `op` names the caller's call site for the log line; it is the *method*
-/// name, not necessarily an MCP tool name (`entry_prepare` and `entry_save`
-/// have no tool).
+/// name, not necessarily an MCP tool name (`entry_prepare`, `entry_save`
+/// and `entry_remove` have no tool).
 pub fn warn_conn_open(op: &str, e: impl std::fmt::Display) {
     tracing::warn!(
         op = op,
