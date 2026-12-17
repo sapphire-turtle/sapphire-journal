@@ -155,6 +155,9 @@ impl<'de> serde::Deserialize<'de> for EntryFlag {
 pub enum MatchFlag {
     /// Task is incomplete (`closed_at` absent) and `due ≤ period_end` (or `due < now`).
     TaskOverdue,
+    /// Task's `due` falls inside the filter period, closed or not. Without a period:
+    /// the task simply has a `due` set.
+    TaskDue,
     /// Task is incomplete (`closed_at` absent) and `started_at ≤ period_end` (or `started_at` set).
     TaskInProgress,
     /// Task exists but `started_at` and `closed_at` are both absent.
@@ -172,6 +175,7 @@ impl MatchFlag {
     pub fn as_str(self) -> &'static str {
         match self {
             MatchFlag::TaskOverdue => "task_overdue",
+            MatchFlag::TaskDue => "task_due",
             MatchFlag::TaskInProgress => "task_in_progress",
             MatchFlag::TaskUnstarted => "task_unstarted",
             MatchFlag::EventSpan => "event_span",
@@ -190,8 +194,9 @@ impl serde::Serialize for MatchFlag {
 
 impl<'de> serde::Deserialize<'de> for MatchFlag {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
-        const ALL: [MatchFlag; 7] = [
+        const ALL: [MatchFlag; 8] = [
             MatchFlag::TaskOverdue,
+            MatchFlag::TaskDue,
             MatchFlag::TaskInProgress,
             MatchFlag::TaskUnstarted,
             MatchFlag::EventSpan,

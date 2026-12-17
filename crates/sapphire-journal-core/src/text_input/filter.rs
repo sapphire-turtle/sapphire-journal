@@ -13,6 +13,7 @@ pub struct FilterInputs<'a> {
     pub period: Option<&'a str>,
     pub active: bool,
     pub task_overdue: bool,
+    pub task_due: bool,
     pub task_in_progress: bool,
     pub task_unstarted: bool,
     pub event_span: bool,
@@ -39,6 +40,7 @@ pub fn build_filter(inputs: FilterInputs<'_>) -> Result<EntryFilter> {
         period: inputs.period.map(parse_p).transpose()?,
         fields: FieldSelector {
             task_overdue: base.task_overdue || inputs.task_overdue,
+            task_due: base.task_due || inputs.task_due,
             task_in_progress: base.task_in_progress || inputs.task_in_progress,
             task_unstarted: base.task_unstarted || inputs.task_unstarted,
             event_span: base.event_span || inputs.event_span,
