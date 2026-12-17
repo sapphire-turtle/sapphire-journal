@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.1](https://github.com/sapphire-turtle/sapphire-journal/compare/sapphire-journal-mcp-v0.7.0...sapphire-journal-mcp-v0.7.1) - 2026-12-17
+
+### Added
+
+- *(ops)* a task_due selector, and date-format docs on the MCP parameters
+
+### Fixed
+
+- address the review — per-field date docs, Period::None, and the test layers
+- *(mcp)* the gate comment points at both pinning tests; the due extraction anchors on the task line
+- *(tests)* the gate comment pins the parser rule, a moment survives modify
+- *(core,mcp)* the write observer rides the whole write path ([#326](https://github.com/sapphire-turtle/sapphire-journal/pull/326))
+- *(ops)* thread the write observer through update/fix, notify at the write site
+- *(mcp)* an empty tags string clears; datetime helpers agree on empties
+- *(tests)* hold the scratch cache dir for the create-shapes test
+- *(ops)* a modify that changes nothing writes no file and does not re-notify ([#326](https://github.com/sapphire-turtle/sapphire-journal/pull/326))
+
+### Other
+
+- Merge branch 'main' into maintain/sapphire-journal-cli-params-docs
+- *(mcp)* assert the selector is what makes task_due match
+- resolve ops.rs/methods.rs conflicts against main (#326 observer threading)
+- *(mcp)* the gate comment scopes the empty-to-None rule to the parsed date/time fields
+- platform-independent date/time round trips, empty-string modify gate
+- DateOrTime schema and round trips, text-input coverage, create shapes ([#367](https://github.com/sapphire-turtle/sapphire-journal/pull/367))
+
 ## [0.7.0](https://github.com/sapphire-turtle/sapphire-journal/compare/sapphire-journal-mcp-v0.6.1...sapphire-journal-mcp-v0.7.0) - 2026-12-06
 
 ### Added
