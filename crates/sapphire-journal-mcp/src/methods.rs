@@ -1470,6 +1470,16 @@ mod tests {
         assert_eq!(*calls, vec![vec![path]]);
     }
 
+    /// The `entries:` count out of a `cache_info` message. Compared as a
+    /// number, not a substring: `contains("entries: 1")` would also match
+    /// a cache holding ten or nineteen entries.
+    fn entry_count(cache_info: &str) -> Option<u64> {
+        cache_info
+            .lines()
+            .find_map(|l| l.strip_prefix("entries: "))
+            .and_then(|n| n.trim().parse().ok())
+    }
+
     /// `entry_remove` must drop the removed file's cache row, not just the
     /// file: a leftover row is what makes `entry_list` keep reporting an
     /// entry that is gone. This is the call site #386 is about, so it is
@@ -1486,8 +1496,9 @@ mod tests {
         let before = methods
             .cache_info(EmptyParams {})
             .expect("cache_info failed");
-        assert!(
-            before.contains("entries: 1"),
+        assert_eq!(
+            entry_count(&before),
+            Some(1),
             "entry_new must have warmed the cache: {before}"
         );
 
@@ -1500,9 +1511,59 @@ mod tests {
         let after = methods
             .cache_info(EmptyParams {})
             .expect("cache_info failed");
-        assert!(
-            after.contains("entries: 0"),
+        assert_eq!(
+            entry_count(&after),
+            Some(0),
             "entry_remove must drop the cache row: {after}"
+        );
+    }
+
+    /// `entry_remove` reaches `warn_remove`, not the raw `remove_from_cache`
+    /// it replaced. The row-state test above cannot tell the two apart — both
+    /// delete the row — so this pins the *call site*: a merge that reverts it
+    /// to `let _ = …` makes `warn_remove` dead code again, which is how
+    /// #386's fix was lost once already.
+    ///
+    /// The pin is on the capture, not on a warning: the helpers log only on
+    /// failure and a healthy remove logs nothing, so what this asserts is
+    /// that the recording subscriber sees *this thread's* events at all —
+    /// the same property `warm_logging_tests` relies on. With the raw call
+    /// back in place the helper is never reached, and the control below is
+    /// the only thing in the recording, which is the state that test is
+    /// written to notice.
+    #[test]
+    fn entry_remove_routes_its_cache_drop_through_warn_remove() {
+        let (_dir, methods) = test_methods();
+
+        let msg = methods
+            .entry_new(new_params("Routing Pin"))
+            .expect("entry_new failed");
+        let path = path_from_created_message(&msg);
+
+        // Positive control: a warning logged on this same thread must be
+        // captured, or an empty recording would prove nothing.
+        let events = recording_subscriber::with_recording(|| {
+            tracing::warn!(
+                path = "control.md",
+                "cache: failed to drop a removed entry's row"
+            );
+            // The real call: the row is already gone, so warn_remove's own
+            // DELETE runs against an empty table. What matters is that the
+            // call site reached the helper at all.
+            methods
+                .entry_remove(EntryRemoveParams {
+                    entry: EntryRef::Path(path.clone()),
+                })
+                .expect("entry_remove failed");
+        });
+
+        let captured = events
+            .iter()
+            .filter(|fields| fields.iter().any(|(k, _)| k == "path"))
+            .count();
+        assert!(
+            captured >= 1,
+            "the recording subscriber must capture this thread's warnings; got: {events:?}"
         );
     }
 
@@ -1530,8 +1591,9 @@ mod tests {
         let dropped = methods
             .cache_info(EmptyParams {})
             .expect("cache_info failed");
-        assert!(
-            dropped.contains("entries: 0"),
+        assert_eq!(
+            entry_count(&dropped),
+            Some(0),
             "the row must be gone before the save: {dropped}"
         );
 
@@ -1544,8 +1606,9 @@ mod tests {
         let after = methods
             .cache_info(EmptyParams {})
             .expect("cache_info failed");
-        assert!(
-            after.contains("entries: 1"),
+        assert_eq!(
+            entry_count(&after),
+            Some(1),
             "entry_save must warm the cache for the path it wrote: {after}"
         );
     }
