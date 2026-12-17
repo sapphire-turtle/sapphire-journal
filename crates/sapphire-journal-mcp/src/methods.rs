@@ -313,6 +313,7 @@ fn filter_inputs(p: &EntryListParams) -> core_filter::FilterInputs<'_> {
         period: p.period.as_deref(),
         active: p.active.unwrap_or(false),
         task_overdue: p.task_overdue.unwrap_or(false),
+        task_due: p.task_due.unwrap_or(false),
         task_in_progress: p.task_in_progress.unwrap_or(false),
         task_unstarted: p.task_unstarted.unwrap_or(false),
         event_span: p.event_span.unwrap_or(false),
@@ -453,16 +454,36 @@ impl JournalMethods {
 
     pub fn entry_modify(&self, p: EntryModifyParams) -> Result<String, String> {
         (|| -> anyhow::Result<String> {
+            // Two kinds of string field, two kinds of emptiness:
+            //
+            // - `tags` is the documented *clear* signal — "pass empty string
+            //   to clear all tags" (params.rs) — so a present-but-empty
+            //   `tags` counts as an update. `tags: None` stays "leave
+            //   untouched".
+            // - The date/time fields map an empty or whitespace-only string
+            //   to `None` in the parsers (fields.rs): `""` names nothing, so
+            //   it is not an update. `entry_modify { task_due: "" }` is the
+            //   empty update the check below refuses. (`title`, `body`,
+            //   `slug` and `task_status` are free-form and gate on presence
+            //   alone — an empty one writes through.)
+            //
+            // The `named` predicate below mirrors the parsers' empty rule
+            // character for character; the gate and the parsers must stay in
+            // step, or a call passes the gate and writes nothing — the bug
+            // this gate shape was chosen to prevent. `datetime_helpers_agree_on_empty_strings`
+            // pins the parsers' rules; `an_empty_tags_string_clears_but_empty_date_fields_name_nothing`
+            // pins this gate against them.
+            let named = |v: &Option<String>| v.as_deref().is_some_and(|s| !s.trim().is_empty());
             if p.title.is_none()
                 && p.body.is_none()
                 && p.slug.is_none()
                 && p.tags.is_none()
-                && p.task_due.is_none()
+                && !named(&p.task_due)
                 && p.task_status.is_none()
-                && p.task_started_at.is_none()
-                && p.task_closed_at.is_none()
-                && p.event_start.is_none()
-                && p.event_end.is_none()
+                && !named(&p.task_started_at)
+                && !named(&p.task_closed_at)
+                && !named(&p.event_start)
+                && !named(&p.event_end)
                 && p.hidden.is_none()
                 && p.parent.is_unchanged()
             {
@@ -809,7 +830,7 @@ fn human_size(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sapphire_journal_api::{Entry, EntryRef, EntrySaveParams};
+    use sapphire_journal_api::{Entry, EntryRef, EntrySaveParams, time};
     use sapphire_journal_core::journal::entry_filename;
 
     /// A throwaway journal under a fresh `TempDir`, and methods over it. Hold
@@ -876,6 +897,112 @@ mod tests {
         assert!(matches!(back.parent, UpdateOption::Set(EntryRef::Title(t)) if t == "p"));
     }
 
+    /// The MCP path parses the same date shapes the CLI does: a bare date stays a
+    /// date, a date with a time becomes a moment, and a malformed value is an
+    /// error rather than a silently dropped field.
+    #[test]
+    fn entry_new_parses_date_shapes_and_rejects_a_malformed_one() {
+        let (_dir, methods) = test_methods();
+
+        let created = methods
+            .entry_new(EntryNewParams {
+                title: Some("d".to_owned()),
+                task_due: Some("2026-11-08".to_owned()),
+                event_start: Some("2026-11-08T09:00".to_owned()),
+                ..Default::default()
+            })
+            .expect("entry_new with valid dates");
+        let path = path_from_created_message(&created);
+
+        let json = methods
+            .entry_get(EntryGetParams {
+                entry: EntryRef::Path(path.clone()),
+            })
+            .expect("entry_get");
+        let entry: Entry = serde_json::from_str(&json).expect("entry_get is an Entry");
+        let task = entry.frontmatter.task.expect("a task was written");
+        assert!(
+            task.due.unwrap().is_date(),
+            "a bare date stays an all-day date"
+        );
+        let event = entry.frontmatter.event.expect("an event was written");
+        assert!(
+            !event.start.is_date(),
+            "a date with a time becomes a moment"
+        );
+
+        let bad = methods.entry_new(EntryNewParams {
+            title: Some("b".to_owned()),
+            task_due: Some("not-a-date".to_owned()),
+            ..Default::default()
+        });
+        assert!(bad.is_err(), "a malformed due is rejected: {bad:?}");
+    }
+
+    /// `task_due` reaches the filter through the MCP parameters, and behaves as
+    /// the selector it is documented to be: a due inside the period matches,
+    /// one outside does not, and a closed task still matches.
+    #[test]
+    fn entry_list_task_due_matches_through_the_mcp_parameters() {
+        let (_dir, methods) = test_methods();
+
+        let inside = methods
+            .entry_new(EntryNewParams {
+                title: Some("inside".to_owned()),
+                task_due: Some("2026-11-08".to_owned()),
+                task_status: Some("open".to_owned()),
+                ..Default::default()
+            })
+            .expect("entry_new inside");
+        let inside_path = path_from_created_message(&inside);
+
+        methods
+            .entry_new(EntryNewParams {
+                title: Some("outside".to_owned()),
+                task_due: Some("2026-12-20".to_owned()),
+                task_status: Some("open".to_owned()),
+                ..Default::default()
+            })
+            .expect("entry_new outside");
+
+        let list = |task_due: bool| {
+            methods
+                .entry_list(EntryListParams {
+                    period: Some("2026-11-08".to_owned()),
+                    task_due: Some(task_due),
+                    ..Default::default()
+                })
+                .expect("entry_list")
+        };
+
+        // The selector is what makes the difference: with it off, neither task
+        // is in the period by any timestamp field.
+        let off = list(false);
+        assert!(!off.contains("inside"), "no selector, no match: {off}");
+
+        let on = list(true);
+        assert!(
+            on.contains("inside"),
+            "a due inside the period matches: {on}"
+        );
+        assert!(!on.contains("outside"), "a due outside does not: {on}");
+
+        // Closing it does not remove it from `task_due`, which is the difference
+        // from `task_overdue`.
+        methods
+            .entry_modify(EntryModifyParams {
+                entry: EntryRef::Path(inside_path),
+                task_status: Some("done".to_owned()),
+                ..EntryModifyParams::of(EntryRef::Title("inside".to_owned()))
+            })
+            .expect("entry_modify to done");
+        let after = list(true);
+        assert!(
+            after.contains("inside"),
+            "a closed task still matches task_due: {after}"
+        );
+    }
+
     /// One panic under the journal lock must not end the server.
     ///
     /// The state mutex is shared by every call and by the server's periodic
@@ -902,6 +1029,209 @@ mod tests {
             .entry_new(new_params("After The Panic"))
             .expect("entry_new failed after the mutex was poisoned");
         assert!(msg.starts_with("created: "), "{msg}");
+    }
+
+    /// The date fields survive the MCP trip in both shapes: a bare date
+    /// stays all-day, a moment keeps its time. Both `entry_new` and
+    /// `entry_modify` parse them through the same helper, so one create and
+    /// one modify cover the path.
+    #[test]
+    fn entry_new_and_modify_keep_date_and_datetime_shapes() {
+        let (_dir, methods) = test_methods();
+
+        let msg = methods
+            .entry_new(EntryNewParams {
+                task_due: Some("2026-11-20".into()),
+                event_start: Some("2026-11-20T09:00+09:00".into()),
+                ..new_params("date shapes")
+            })
+            .expect("entry_new with date fields failed");
+        let path = path_from_created_message(&msg);
+        assert!(msg.starts_with("created: "), "{msg}");
+
+        let entry = methods
+            .entry_show(EntryShowParams {
+                entry: EntryRef::Path(path.clone()),
+            })
+            .expect("entry_show failed");
+        assert!(
+            entry.contains("due 2026-11-20"),
+            "a bare date stays bare: {entry}"
+        );
+        // `entry_show` renders the event as one `event: start – end`
+        // line; the shown instant is what the entry carried, in the
+        // host's zone, so compare the instants rather than the text.
+        let shown: sapphire_journal_api::DateOrTime = entry
+            .lines()
+            .find_map(|l| l.strip_prefix("event:"))
+            .and_then(|rest| rest.split(" – ").next())
+            .expect("the shown entry carries the event")
+            .parse()
+            .expect("event_start parses");
+        assert_eq!(
+            shown.start_bound(),
+            time::parse("2026-11-20T09:00:00+09:00").unwrap(),
+            "the moment is the same instant the entry carried"
+        );
+
+        let modified = methods
+            .entry_modify(EntryModifyParams {
+                entry: EntryRef::Path(path.clone()),
+                task_due: Some("  2026-11-21  ".into()),
+                ..EntryModifyParams::of(EntryRef::Path(path.clone()))
+            })
+            .expect("entry_modify with a due failed");
+        assert!(modified.starts_with("updated"), "{modified}");
+
+        let entry = methods
+            .entry_show(EntryShowParams {
+                entry: EntryRef::Path(path.clone()),
+            })
+            .expect("entry_show failed");
+        assert!(
+            entry.contains("due 2026-11-21"),
+            "surrounding whitespace trimmed: {entry}"
+        );
+
+        // A moment survives the modify path too: the due keeps its time,
+        // compared as the instant the entry carries.
+        let modified = methods
+            .entry_modify(EntryModifyParams {
+                entry: EntryRef::Path(path.clone()),
+                task_due: Some("2026-11-22T09:30+09:00".into()),
+                ..EntryModifyParams::of(EntryRef::Path(path.clone()))
+            })
+            .expect("entry_modify with a moment due failed");
+        assert!(modified.starts_with("updated"), "{modified}");
+
+        let entry = methods
+            .entry_show(EntryShowParams {
+                entry: EntryRef::Path(path.clone()),
+            })
+            .expect("entry_show failed");
+        // `entry_show` renders a task due inside the `task: … (due …)`
+        // line; pull the value out of the parentheses and parse it.
+        let shown: sapphire_journal_api::DateOrTime = entry
+            .lines()
+            .find_map(|l| {
+                l.strip_prefix("task:")
+                    .and_then(|rest| rest.split_once("(due "))
+                    .map(|(_, tail)| tail.trim_end_matches(')'))
+            })
+            .map(str::trim)
+            .expect("the shown entry carries the due")
+            .parse()
+            .expect("task_due parses");
+        assert!(!shown.is_date(), "a moment due stays a moment: {entry}");
+        assert_eq!(
+            shown.start_bound(),
+            time::parse("2026-11-22T09:30:00+09:00").unwrap(),
+            "the moment is the same instant the modify carried"
+        );
+    }
+
+    /// An empty `tags` string is the documented clear signal (params.rs:
+    /// "Pass empty string to clear all tags") and must stay an update; every
+    /// other string field maps `""` to `None` in the parsers, so it names
+    /// nothing and the call is the empty update the gate refuses.
+    #[test]
+    fn an_empty_tags_string_clears_but_empty_date_fields_name_nothing() {
+        let (_dir, methods) = test_methods();
+        let msg = methods
+            .entry_new(EntryNewParams {
+                tags: Some("work,project".into()),
+                ..new_params("tag clearing")
+            })
+            .expect("entry_new failed");
+        let path = path_from_created_message(&msg);
+        let entry_ref = EntryRef::Path(path.clone());
+
+        let shown = methods
+            .entry_show(EntryShowParams {
+                entry: entry_ref.clone(),
+            })
+            .expect("entry_show failed");
+        assert!(shown.contains("tags:     work, project"), "{shown}");
+
+        // The documented clear: present-but-empty tags is an update.
+        let cleared = methods
+            .entry_modify(EntryModifyParams {
+                entry: entry_ref.clone(),
+                tags: Some(String::new()),
+                ..EntryModifyParams::of(entry_ref.clone())
+            })
+            .expect("clearing tags with an empty string failed");
+        assert!(cleared.starts_with("updated"), "{cleared}");
+        let shown = methods
+            .entry_show(EntryShowParams {
+                entry: entry_ref.clone(),
+            })
+            .expect("entry_show failed");
+        assert!(!shown.contains("tags:"), "tags line must be gone: {shown}");
+
+        // An empty datetime string names nothing: the parsers map it to
+        // `None`, so the call is the empty update the gate refuses.
+        for (field, err) in [
+            (
+                "task_due",
+                methods.entry_modify(EntryModifyParams {
+                    entry: entry_ref.clone(),
+                    task_due: Some(String::new()),
+                    ..EntryModifyParams::of(entry_ref.clone())
+                }),
+            ),
+            (
+                "task_started_at",
+                methods.entry_modify(EntryModifyParams {
+                    entry: entry_ref.clone(),
+                    task_started_at: Some(String::new()),
+                    ..EntryModifyParams::of(entry_ref.clone())
+                }),
+            ),
+            (
+                "event_start",
+                methods.entry_modify(EntryModifyParams {
+                    entry: entry_ref.clone(),
+                    event_start: Some(String::new()),
+                    ..EntryModifyParams::of(entry_ref.clone())
+                }),
+            ),
+        ] {
+            let err = err.unwrap_err();
+            assert!(
+                err.contains("nothing to update"),
+                "{field}: empty string must be the empty update, got: {err:?}"
+            );
+        }
+
+        // The same string alongside a real field is a valid update — the
+        // empty field contributes nothing, the named one applies.
+        let mixed = methods
+            .entry_modify(EntryModifyParams {
+                entry: entry_ref.clone(),
+                title: Some("tag clearing, retitled".into()),
+                task_due: Some(String::new()),
+                ..EntryModifyParams::of(entry_ref.clone())
+            })
+            .expect("title + empty task_due failed");
+        assert!(mixed.starts_with("updated"), "{mixed}");
+    }
+
+    /// `parse_optional_datetime` trims and maps an empty/whitespace-only
+    /// string to `None` — the same "no value" semantics
+    /// `parse_optional_date_or_time` documents. Both parsers already pin
+    /// this in their own modules; this test stands up the pair *together*,
+    /// because the MCP gate's `named` predicate must mirror the parsers'
+    /// rule and the two drifting apart is the bug the gate shape prevents.
+    #[test]
+    fn datetime_helpers_agree_on_empty_strings() {
+        use sapphire_journal_core::text_input::fields::{
+            parse_optional_date_or_time, parse_optional_datetime,
+        };
+        for empty in [Some(""), Some("   ")] {
+            assert_eq!(parse_optional_datetime(empty).unwrap(), None);
+            assert_eq!(parse_optional_date_or_time(empty).unwrap(), None);
+        }
     }
 
     #[test]

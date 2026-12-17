@@ -37,5 +37,7 @@ tracing.workspace = true
 grain-id = { version = "0.17", features = ["serde", "schemars"] }
 
 [dev-dependencies]
-tempfile = "3"
+# The recording subscriber is compiled into the lib's test build through
+# `#[path]`; dev-dependencies cover unit-test builds too.
 tracing-subscriber = { workspace = true }
+tempfile = "3"

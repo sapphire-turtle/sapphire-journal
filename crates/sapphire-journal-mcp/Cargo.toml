@@ -22,12 +22,10 @@ serde_json.workspace = true
 schemars.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
-# The recording subscriber is compiled into the lib's test build through
-# `#[path]`; tracing-subscriber is therefore a regular dependency, not just a
-# dev one.
-tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"
+# The recording subscriber is compiled into the lib's test build through
+# `#[path]`; dev-dependencies cover unit-test builds too.
 tracing-subscriber = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

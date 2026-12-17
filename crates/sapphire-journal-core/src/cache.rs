@@ -39,6 +39,7 @@
 //! - **DB version ≠ app version**: returns [`Error::CacheSchemaTooNew`].
 
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
 };
@@ -236,6 +237,17 @@ fn wipe_db_files(db_path: &Path) {
     }
 }
 
+/// The path as it is stored in the cache, or `None` when it is not valid
+/// UTF-8.
+///
+/// The cache stores paths as SQLite `TEXT`, which is UTF-8 by definition.
+/// `to_string_lossy()` would replace the malformed bytes with `U+FFFD`, and
+/// the stored path would no longer match the real file — update detection
+/// would silently break for that entry. Callers warn and skip instead.
+fn cache_path_str(path: &Path) -> Option<Cow<'_, str>> {
+    path.to_str().map(Cow::Borrowed)
+}
+
 /// Incrementally sync the cache against the journal's `.md` files.
 ///
 /// Files whose mtime changed or whose path is new are re-parsed and upserted.
@@ -243,10 +255,18 @@ fn wipe_db_files(db_path: &Path) {
 ///
 pub fn sync_cache(journal: &Journal, conn: &Connection) -> Result<()> {
     let disk_files = collect_stamps(journal);
-    let disk_paths: HashSet<String> = disk_files
-        .iter()
-        .map(|(p, _)| p.to_string_lossy().into_owned())
-        .collect();
+    let mut disk_paths: HashSet<String> = HashSet::new();
+    for (p, _) in &disk_files {
+        match cache_path_str(p) {
+            Some(s) => {
+                disk_paths.insert(s.into_owned());
+            }
+            None => tracing::warn!(
+                path = %p.display(),
+                "cache: skipping a non-UTF-8 path; it is not cached"
+            ),
+        }
+    }
 
     let db_files = stored_stamps(conn)?;
 
@@ -262,7 +282,10 @@ pub fn sync_cache(journal: &Journal, conn: &Connection) -> Result<()> {
 
     // ── upsert new / modified files ──────────────────────────────────────────
     for (path, mtime) in &disk_files {
-        let path_str = path.to_string_lossy();
+        let Some(path_str) = cache_path_str(path) else {
+            // Already warned about in the disk_paths pass above.
+            continue;
+        };
         let needs_update = db_files
             .get(path_str.as_ref())
             .is_none_or(|&stored| stored != *mtime);
@@ -272,9 +295,15 @@ pub fn sync_cache(journal: &Journal, conn: &Connection) -> Result<()> {
                 Ok(entry) => {
                     let entry = increment_until_free(conn, entry)?;
                     let final_stamp = file_stamp(&entry.path);
-                    let final_str = entry.path.to_string_lossy();
+                    let Some(final_str) = cache_path_str(&entry.path) else {
+                        tracing::warn!(
+                            path = %entry.path.display(),
+                            "cache: skipping a non-UTF-8 path; it is not cached"
+                        );
+                        continue;
+                    };
                     upsert_stamp(conn, final_str.as_ref(), final_stamp)?;
-                    upsert_entry(conn, &entry)?;
+                    upsert_entry(conn, &entry, &final_str)?;
                 }
                 Err(e) => {
                     upsert_stamp(conn, path_str.as_ref(), *mtime)?;
@@ -481,6 +510,11 @@ pub fn list_entries_from_cache(conn: &Connection) -> Result<Vec<crate::entry::En
 ///
 /// Tags are removed automatically via `ON DELETE CASCADE`.
 pub fn remove_from_cache(conn: &Connection, path: &Path) -> Result<()> {
+    // Lossy on purpose: a non-UTF-8 path was never cached (sync_cache and
+    // upsert_entry_from_path skip it), so this can only match nothing or a
+    // pre-fix lossy row — deleting the latter is the desired cleanup. (The
+    // one exotic exception: a cached path literally containing U+FFFD would
+    // also match a lossy conversion of a distinct non-UTF-8 path.)
     let path_str = path.to_string_lossy();
     conn.execute("DELETE FROM entries WHERE path = ?1", [path_str.as_ref()])?;
     remove_stamp(conn, path_str.as_ref())
@@ -494,9 +528,15 @@ pub fn upsert_entry_from_path(conn: &Connection, path: &Path) -> Result<()> {
     let entry = read_entry(path)?;
     let entry = increment_until_free(conn, entry)?;
     let mtime = file_stamp(&entry.path);
-    let path_str = entry.path.to_string_lossy();
+    let Some(path_str) = cache_path_str(&entry.path) else {
+        tracing::warn!(
+            path = %entry.path.display(),
+            "cache: skipping a non-UTF-8 path; it is not cached"
+        );
+        return Ok(());
+    };
     upsert_stamp(conn, path_str.as_ref(), mtime)?;
-    upsert_entry(conn, &entry)
+    upsert_entry(conn, &entry, &path_str)
 }
 
 /// Warm the cache for one file after a successful write.
@@ -650,7 +690,10 @@ fn increment_until_free(
     mut entry: crate::entry::Entry,
 ) -> Result<crate::entry::Entry> {
     loop {
-        let path_str = entry.path.to_string_lossy();
+        let path_str = match cache_path_str(&entry.path) {
+            Some(s) => s,
+            None => Cow::Owned(entry.path.to_string_lossy().into_owned()),
+        };
         let conflict: Option<String> = conn
             .query_row(
                 "SELECT path FROM entries WHERE id = ?1 AND path != ?2",
@@ -699,9 +742,8 @@ fn collect_stamps(journal: &Journal) -> Vec<(PathBuf, FileStamp)> {
         .collect()
 }
 
-fn upsert_entry(conn: &Connection, entry: &crate::entry::Entry) -> Result<()> {
+fn upsert_entry(conn: &Connection, entry: &crate::entry::Entry, path_str: &str) -> Result<()> {
     let fm = &entry.frontmatter;
-    let path_str = entry.path.to_string_lossy();
 
     conn.execute(
         "INSERT OR REPLACE INTO entries (
@@ -713,7 +755,7 @@ fn upsert_entry(conn: &Connection, entry: &crate::entry::Entry) -> Result<()> {
         params![
             SqlId(fm.id),
             sql_id::opt(fm.parent_id),
-            path_str.as_ref(),
+            path_str,
             fm.title,
             fm.slug,
             sapphire_journal_api::time::format(fm.created_at),
@@ -855,7 +897,7 @@ mod tests {
             body: String::new(),
         };
         write_fixture(&entry);
-        upsert_entry(&conn, &entry).unwrap();
+        upsert_entry(&conn, &entry, &entry.path.to_string_lossy()).unwrap();
         let headers = list_entries_from_cache(&conn).unwrap();
         assert_eq!(headers.len(), 1);
         let h = &headers[0].frontmatter;
@@ -883,7 +925,7 @@ mod tests {
             body: String::new(),
         };
         write_fixture(&old_entry);
-        upsert_entry(&conn, &old_entry).unwrap();
+        upsert_entry(&conn, &old_entry, &old_entry.path.to_string_lossy()).unwrap();
 
         // Simulate the rename `fix_entry_mut` performs: same id, new path,
         // old path gone.
@@ -926,7 +968,7 @@ mod tests {
             body: String::new(),
         };
         write_fixture(&original);
-        upsert_entry(&conn, &original).unwrap();
+        upsert_entry(&conn, &original, &original.path.to_string_lossy()).unwrap();
 
         // A copy-pasted duplicate: same id, different path, also on disk.
         let copy_path = tmp.path().join("copy.md");
@@ -1022,5 +1064,101 @@ mod tests {
                 .any(|(_, v)| v.contains("failed to open the cache connection"))),
             "the warning must say the cache connection would not open; got: {events:?}"
         );
+    }
+
+    /// A path that is not valid UTF-8 must not be cached: the stored `TEXT`
+    /// would carry `U+FFFD` and never match the real file again. `sync_cache`
+    /// and `upsert_entry_from_path` warn and skip it instead.
+    ///
+    /// Gated to Linux: macOS/APFS rejects `0xFF` in a file name outright
+    /// (EINVAL), and Windows has no `OsStringExt::from_vec`. The behaviour is
+    /// platform-independent — `Path::to_str()` is the only check.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn non_utf8_path_is_skipped_not_cached() {
+        use std::os::unix::ffi::OsStringExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let bad_name = std::ffi::OsString::from_vec(vec![b'b', b'a', b'd', 0xFF, b'.', b'm', b'd']);
+        let bad_path = tmp.path().join(&bad_name);
+        // A parseable entry file at the bad path, so the only reason it is
+        // not cached is the path itself.
+        let id = GrainId::now_unix();
+        let entry = Entry {
+            path: bad_path.clone(),
+            frontmatter: frontmatter(id, "bad"),
+            body: String::new(),
+        };
+        write_fixture(&entry);
+        let conn = conn_with_schema();
+        // upsert_entry_from_path: warns, returns Ok, stores nothing.
+        upsert_entry_from_path(&conn, &bad_path).unwrap();
+        let n: i64 = conn
+            .query_row("SELECT COUNT(*) FROM entries", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0, "a non-UTF-8 path must not reach the entries table");
+        // And the path is not silently stored under a lossy name either.
+        let paths: Vec<String> = {
+            let mut st = conn.prepare("SELECT path FROM entries").unwrap();
+            let rows = st.query_map([], |r| r.get(0)).unwrap();
+            rows.collect::<rusqlite::Result<Vec<_>>>().unwrap()
+        };
+        assert!(paths.is_empty(), "no lossy path was stored: {paths:?}");
+    }
+
+    /// `sync_cache` against a real journal: a non-UTF-8 file is warned about
+    /// and never cached, and a pre-fix lossy row for it is purged on the next
+    /// sync (the delete loop only ever sees valid UTF-8 disk paths).
+    /// Linux-gated for the same reason as above.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sync_cache_skips_non_utf8_and_purges_a_stale_lossy_row() {
+        use std::os::unix::ffi::OsStringExt as _;
+
+        let tmp = tempfile::tempdir().unwrap();
+        // The cache lives under the app context; point it at a scratch dir.
+        let cache = tempfile::tempdir().unwrap();
+        crate::JOURNAL_CTX.set_cache_dir(cache.path().to_path_buf());
+        let journal = crate::journal::Journal::init(tmp.path()).unwrap();
+        let conn = open_cache(&journal).unwrap();
+
+        let bad_name = std::ffi::OsString::from_vec(vec![b'b', b'a', b'd', 0xFF, b'.', b'm', b'd']);
+        let bad_path = tmp.path().join(&bad_name);
+        let id = GrainId::now_unix();
+        let entry = Entry {
+            path: bad_path.clone(),
+            frontmatter: frontmatter(id, "bad"),
+            body: String::new(),
+        };
+        write_fixture(&entry);
+
+        // Pre-fix state: a lossy row for the same file already in the cache.
+        let lossy = bad_path.to_string_lossy().into_owned();
+        upsert_stamp(&conn, &lossy, file_stamp(&bad_path)).unwrap();
+        conn.execute(
+            "INSERT INTO entries (id, path, title, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                SqlId(id),
+                lossy.as_str(),
+                "bad",
+                sapphire_journal_api::time::format(entry.frontmatter.created_at),
+                sapphire_journal_api::time::format(entry.frontmatter.updated_at),
+            ],
+        )
+        .unwrap();
+
+        sync_cache(&journal, &conn).unwrap();
+
+        let n: i64 = conn
+            .query_row("SELECT COUNT(*) FROM entries", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            n, 0,
+            "the non-UTF-8 file must not be cached, and the stale lossy row purged"
+        );
+        let stamps: i64 = conn
+            .query_row("SELECT COUNT(*) FROM files", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(stamps, 0, "no stamp for a path that was never cacheable");
     }
 }
