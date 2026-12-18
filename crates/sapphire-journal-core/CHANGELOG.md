@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.0](https://github.com/sapphire-turtle/sapphire-journal/compare/sapphire-journal-core-v0.18.0...sapphire-journal-core-v0.19.0) - 2026-12-17
+
+### Added
+
+- *(ops)* a task_due selector, and date-format docs on the MCP parameters
+
+### Fixed
+
+- *(core)* review round 1 — checked path_str into upsert_entry, Windows-safe tests, sync_cache coverage
+- *(core)* warn on non-UTF-8 paths instead of caching a lossy name ([#75](https://github.com/sapphire-turtle/sapphire-journal/pull/75))
+- address the review — per-field date docs, Period::None, and the test layers
+- *(core,desktop)* ride the cargo group bump — rusqlite 0.44's ToSql and egui 0.37
+- *(tests)* the gate comment pins the parser rule, a moment survives modify
+- *(core,mcp)* the write observer rides the whole write path ([#326](https://github.com/sapphire-turtle/sapphire-journal/pull/326))
+- *(mcp)* make cache rebuild/sync observe the journal's live state
+- *(ops)* thread the write observer through update/fix, notify at the write site
+- *(mcp)* an empty tags string clears; datetime helpers agree on empties
+- *(tests)* hold the scratch cache dir for the create-shapes test
+- *(ops)* a modify that changes nothing writes no file and does not re-notify ([#326](https://github.com/sapphire-turtle/sapphire-journal/pull/326))
+
+### Other
+
+- Merge branch 'main' into maintain/sapphire-journal-cli-params-docs
+- Merge pull request #388 from sapphire-turtle/maintain/sapphire-journal-cal-remainder-core
+- Merge pull request #400 from sapphire-turtle/maintain/sapphire-journal-non-utf8-path-warn
+- *(core)* gate the non-UTF-8 tests to Linux — macOS/APFS rejects 0xFF in file names (CI round 2)
+- *(core)* note the U+FFFD-collision edge in remove_from_cache's comment
+- resolve ops.rs/methods.rs conflicts against main (#326 observer threading)
+- *(ops)* factor the observer-recording type out of the test helper
+- *(ops)* repair the observer-wiring tests broken by the branch's test merge
+- *(ops)* make rename_entry's report carry the write signal
+- *(ops)* cover the observer wiring through update_entry and fix_entry
+- DateOrTime schema and round trips, text-input coverage, create shapes ([#367](https://github.com/sapphire-turtle/sapphire-journal/pull/367))
+
 ## [0.18.0](https://github.com/sapphire-turtle/sapphire-journal/compare/sapphire-journal-core-v0.17.1...sapphire-journal-core-v0.18.0) - 2026-12-06
 
 ### Added

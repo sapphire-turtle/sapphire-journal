@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.0](https://github.com/sapphire-turtle/sapphire-journal/compare/sapphire-journal-cli-v0.19.0...sapphire-journal-cli-v0.20.0) - 2026-12-17
+
+### Added
+
+- *(ops)* a task_due selector, and date-format docs on the MCP parameters
+
+### Fixed
+
+- address the review — per-field date docs, Period::None, and the test layers
+
 ## [0.19.0](https://github.com/sapphire-turtle/sapphire-journal/compare/sapphire-journal-cli-v0.18.1...sapphire-journal-cli-v0.19.0) - 2026-12-06
 
 ### Added

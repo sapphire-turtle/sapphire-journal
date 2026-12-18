@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [8.0.0](https://github.com/sapphire-turtle/sapphire-journal/compare/sapphire-journal-api-v7.0.0...sapphire-journal-api-v8.0.0) - 2026-12-17
+
+### Added
+
+- *(ops)* a task_due selector, and date-format docs on the MCP parameters
+
+### Fixed
+
+- address the review — per-field date docs, Period::None, and the test layers
+- *(tests)* the gate comment pins the parser rule, a moment survives modify
+- *(ops)* a modify that changes nothing writes no file and does not re-notify ([#326](https://github.com/sapphire-turtle/sapphire-journal/pull/326))
+
+### Other
+
+- Merge branch 'main' into maintain/sapphire-journal-cli-params-docs
+- resolve ops.rs/methods.rs conflicts against main (#326 observer threading)
+- platform-independent date/time round trips, empty-string modify gate
+- DateOrTime schema and round trips, text-input coverage, create shapes ([#367](https://github.com/sapphire-turtle/sapphire-journal/pull/367))
+
 ## [7.0.0](https://github.com/sapphire-turtle/sapphire-journal/compare/sapphire-journal-api-v6.0.0...sapphire-journal-api-v7.0.0) - 2026-12-06
 
 ### Added
