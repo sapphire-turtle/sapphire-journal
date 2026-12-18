@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.0](https://github.com/sapphire-turtle/sapphire-journal/compare/v0.19.0...v0.20.0) - 2026-12-17
+
+### Fixed
+
+- *(core,desktop)* ride the cargo group bump — rusqlite 0.44's ToSql and egui 0.37
+
+### Other
+
+- Merge pull request #398 from sapphire-turtle/maintain/sapphire-journal-desktop-readme
+- *(desktop)* set readme = "README.md" so crates.io picks it up ([#223](https://github.com/sapphire-turtle/sapphire-journal/pull/223))
+- *(deps)* bump the cargo group across 1 directory with 4 updates
+
 ## [0.19.0](https://github.com/sapphire-turtle/sapphire-journal/compare/v0.18.1...v0.19.0) - 2026-12-06
 
 ### Added
