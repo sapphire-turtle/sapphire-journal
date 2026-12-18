@@ -576,11 +576,27 @@ pub fn list_entries(
             .unwrap_or(crate::labels::STALE_AFTER_DAYS_DEFAULT);
     }
     let filter = &filter;
-    if let Ok(conn) = state.open_conn() {
-        let _ = cache::sync_cache(&state.journal, &conn);
-        if let Ok(entries) = cache::list_entries_from_cache(&conn) {
-            return apply_filter_and_sort(entries, filter);
+    // Same rule as the write paths (see `cache`'s "Keeping the cache honest"):
+    // the disk scan below is the fallback, so a failure here must not fail
+    // the call — but an unlogged one is the silent path that makes
+    // `entry_list` quietly disagree with the cache.
+    match state.open_conn() {
+        Ok(conn) => {
+            if let Err(e) = cache::sync_cache(&state.journal, &conn) {
+                tracing::warn!(
+                    "cache: failed to sync before listing; falling back to a disk scan: {e}"
+                );
+            }
+            match cache::list_entries_from_cache(&conn) {
+                Ok(entries) => return apply_filter_and_sort(entries, filter),
+                Err(e) => tracing::warn!(
+                    "cache: failed to list entries; falling back to a disk scan: {e}"
+                ),
+            }
         }
+        Err(e) => tracing::warn!(
+            "cache: failed to open the cache connection for a listing; falling back to a disk scan: {e}"
+        ),
     }
     // Fallback: read from disk when the cache is unavailable.
     let entries: Vec<EntryHeader> = state
@@ -590,7 +606,7 @@ pub fn list_entries(
         .filter_map(|p| match read_entry(p) {
             Ok(e) => Some(entry::header(e)),
             Err(e) => {
-                eprintln!("warn: {} — {e}", p.display());
+                tracing::warn!(path = %p.display(), "cache: skipped an unparseable file while scanning the disk: {e}");
                 None
             }
         })
@@ -742,7 +758,7 @@ pub fn create_entry(
             if count > 0 {
                 match dup_policy {
                     DuplicateTitlePolicy::Warn => {
-                        eprintln!("warn: duplicate title detected: `{title}`");
+                        tracing::warn!(title = %title, "cache: duplicate title detected at create time");
                     }
                     DuplicateTitlePolicy::Error => {
                         return Err(Error::DuplicateTitle(title.clone()));
@@ -1734,6 +1750,8 @@ mod tests {
     /// duration — a later call cannot point the context at a dropped dir.
     #[test]
     fn create_keeps_date_and_datetime_shapes() {
+        // Repoints the process-global context; cache.rs does too.
+        let _ctx = crate::test_ctx_lock::lock();
         fn create_with_due(title: &str, due: DateOrTime) -> (String, tempfile::TempDir) {
             let tmp = tempfile::tempdir().unwrap();
             // The cache lives under the app context. `set_cache_dir` is

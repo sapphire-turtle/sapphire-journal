@@ -32,7 +32,12 @@ sapphire-workspace.workspace = true
 sapphire-track.workspace = true
 # Frontmatter YAML: the framework reads and writes it, not `serde_yaml`.
 sapphire-frontmatter.workspace = true
+# Logging cache warm-up / sync warnings, so a stale row is traceable.
+tracing.workspace = true
 grain-id = { version = "0.17", features = ["serde", "schemars"] }
 
 [dev-dependencies]
+# The recording subscriber is compiled into the lib's test build through
+# `#[path]`; dev-dependencies cover unit-test builds too.
+tracing-subscriber = { workspace = true }
 tempfile = "3"
