@@ -49,7 +49,7 @@ corundum-framework-gui = { version = "0.13.0", default-features = false, feature
 # The version corundum-framework-gui and sapphire-framework-gui build on, and the
 # one `setup.cc.egui_ctx` is: `install_image_loaders` takes an `egui::Context`, and
 # a second egui in the graph would make that a type error rather than a warning.
-egui_extras = { version = "0.38", features = ["svg"] }
+egui_extras = { version = "0.37", features = ["svg"] }
 grain-id = { version = "0.17" }
 serde = { workspace = true }
 toml = { workspace = true }
