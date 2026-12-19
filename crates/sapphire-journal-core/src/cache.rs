@@ -995,10 +995,13 @@ mod tests {
         use std::os::unix::ffi::OsStringExt as _;
 
         let tmp = tempfile::tempdir().unwrap();
-        // The cache lives under the app context; point it at a scratch dir.
+        // This journal owns its cache dir outright — no process-global
+        // context involved, so nothing else in the test binary can see or
+        // clobber it (the race #401 described).
         let cache = tempfile::tempdir().unwrap();
-        crate::JOURNAL_CTX.set_cache_dir(cache.path().to_path_buf());
-        let journal = crate::journal::Journal::init(tmp.path()).unwrap();
+        let journal =
+            crate::journal::Journal::init_with_cache_dir(tmp.path(), cache.path().to_path_buf())
+                .unwrap();
         let conn = open_cache(&journal).unwrap();
 
         let bad_name = std::ffi::OsString::from_vec(vec![b'b', b'a', b'd', 0xFF, b'.', b'm', b'd']);
