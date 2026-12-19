@@ -994,10 +994,11 @@ mod tests {
     fn sync_cache_skips_non_utf8_and_purges_a_stale_lossy_row() {
         use std::os::unix::ffi::OsStringExt as _;
 
+        // The cache dir is process-global and first-writer-wins, so this test
+        // shares the binary's one cache dir rather than racing another test's
+        // tempdir (#401).
         let tmp = tempfile::tempdir().unwrap();
-        // The cache lives under the app context; point it at a scratch dir.
-        let cache = tempfile::tempdir().unwrap();
-        crate::JOURNAL_CTX.set_cache_dir(cache.path().to_path_buf());
+        crate::test_fixture::shared_cache_dir();
         let journal = crate::journal::Journal::init(tmp.path()).unwrap();
         let conn = open_cache(&journal).unwrap();
 

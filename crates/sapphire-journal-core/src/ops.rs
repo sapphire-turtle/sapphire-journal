@@ -1727,22 +1727,17 @@ mod tests {
     /// due stays a moment. The YAML writer may quote the value; either way
     /// a date gains no time and a moment keeps its time.
     ///
-    /// Each case gets its own journal. The cache dir lives on the
+    /// Each case gets its own journal root. The cache dir lives on the
     /// process-global context and `AppContext::set_cache_dir` is
-    /// first-writer-wins: the first case's scratch dir is the one every
-    /// later call uses, so the helper holds the tempdir for the test's
-    /// duration — a later call cannot point the context at a dropped dir.
+    /// first-writer-wins, so every test in the binary shares one cache dir
+    /// that outlives all of them ([`crate::test_fixture::shared_cache_dir`])
+    /// instead of racing over whose tempdir wins.
     #[test]
     fn create_keeps_date_and_datetime_shapes() {
-        fn create_with_due(title: &str, due: DateOrTime) -> (String, tempfile::TempDir) {
-            let tmp = tempfile::tempdir().unwrap();
-            // The cache lives under the app context. `set_cache_dir` is
-            // first-writer-wins, so the first case's scratch dir is the one
-            // every later call uses; holding the tempdir for the test's
-            // duration keeps the context pointing at a live directory.
-            let cache = tempfile::tempdir().unwrap();
-            crate::JOURNAL_CTX.set_cache_dir(cache.path().to_path_buf());
-            let journal = crate::journal::Journal::init(tmp.path()).unwrap();
+        fn create_with_due(title: &str, due: DateOrTime) -> String {
+            let tmp = crate::test_fixture::scratch_dir("due-shape");
+            crate::test_fixture::shared_cache_dir();
+            let journal = crate::journal::Journal::init(&tmp).unwrap();
             let state = JournalState::open(journal).unwrap();
             let path = create_entry(
                 &state,
@@ -1754,8 +1749,7 @@ mod tests {
                 None,
             )
             .unwrap();
-            let text = std::fs::read_to_string(path).unwrap();
-            (text, cache)
+            std::fs::read_to_string(path).unwrap()
         }
 
         fn due_line(text: &str) -> String {
@@ -1767,14 +1761,13 @@ mod tests {
                 .to_owned()
         }
 
-        // A date: bare, no time. The TempDir rides along in the return so
-        // the scratch cache dir outlives every later call.
-        let (text, _keep) = create_with_due("date due", DateOrTime::Date(day(20)));
+        // A date: bare, no time.
+        let text = create_with_due("date due", DateOrTime::Date(day(20)));
         assert_eq!(due_line(&text), "2026-11-20", "{text}");
 
         // A moment: keeps its time (and the host's offset), not collapsed
         // to the date.
-        let (text, _keep) = create_with_due("moment due", DateOrTime::Time(at(20, 9, 30)));
+        let text = create_with_due("moment due", DateOrTime::Time(at(20, 9, 30)));
         let due = due_line(&text);
         assert!(
             due.starts_with("2026-11-20T09:30"),
