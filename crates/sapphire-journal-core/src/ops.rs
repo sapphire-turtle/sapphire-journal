@@ -1741,6 +1741,9 @@ mod tests {
                 cache.path().to_path_buf(),
             )
             .unwrap();
+            // The journal uses the dir it was given, not one re-resolved from
+            // the process-global context: this is what the old shape got wrong.
+            assert_eq!(journal.cache_dir().unwrap(), cache.path());
             let state = JournalState::open(journal).unwrap();
             let path = create_entry(
                 &state,
@@ -1752,6 +1755,10 @@ mod tests {
                 None,
             )
             .unwrap();
+            assert!(
+                crate::cache::db_path(cache.path()).exists(),
+                "the cache must be created in the journal's own cache dir"
+            );
             std::fs::read_to_string(path).unwrap()
         }
 

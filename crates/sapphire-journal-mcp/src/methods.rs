@@ -627,7 +627,11 @@ impl JournalMethods {
     pub fn cache_rebuild(&self, _: EmptyParams) -> Result<String, String> {
         (|| -> anyhow::Result<String> {
             let mut guard = self.lock_state();
-            let journal = Journal::from_root(guard.journal.root.clone())?;
+            // Rebuild the cache file the live state actually uses. Resolving
+            // from `JOURNAL_CTX` here would rebuild a different file the moment
+            // the state was opened with an explicit cache dir (#407).
+            let journal =
+                Journal::with_cache_dir(guard.journal.root.clone(), guard.journal.cache_dir()?)?;
             let state = JournalState::rebuild(journal)?;
             state.sync()?;
             let info = state.cache_info()?;
@@ -831,13 +835,15 @@ mod tests {
     use sapphire_journal_api::{Entry, EntryRef, EntrySaveParams, time};
     use sapphire_journal_core::journal::entry_filename;
 
-    /// A throwaway journal under a fresh `TempDir`, and methods over it. Hold
-    /// onto the `TempDir` for the test's duration: dropping it removes the
-    /// directory the open journal state points at.
+    /// A throwaway journal under a fresh `TempDir`, and methods over it. Each
+    /// test gets its own cache dir as well as its own journal, so the tests in
+    /// this binary cannot share one SQLite file (#401's race, at the method
+    /// layer).
     fn test_methods() -> (tempfile::TempDir, JournalMethods) {
-        sapphire_journal_core::init_app_context(sapphire_journal_core::AppKind::Cli);
         let dir = tempfile::tempdir().expect("failed to create temp dir");
-        let journal = Journal::init(dir.path()).expect("failed to init test journal");
+        let cache = tempfile::tempdir().expect("failed to create temp cache dir");
+        let journal = Journal::init_with_cache_dir(dir.path(), cache.path().to_path_buf())
+            .expect("failed to init test journal");
         let state = JournalState::open(journal).expect("failed to open test journal");
         (dir, JournalMethods::new(state))
     }
