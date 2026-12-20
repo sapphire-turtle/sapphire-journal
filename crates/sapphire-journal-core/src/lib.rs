@@ -32,7 +32,7 @@ pub mod period;
 mod sql_id;
 pub mod state;
 #[cfg(test)]
-pub mod test_fixture;
+pub(crate) mod test_fixture;
 #[cfg(feature = "text-input")]
 pub mod text_input;
 pub mod user_config;
