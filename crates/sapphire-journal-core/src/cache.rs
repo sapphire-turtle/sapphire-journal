@@ -568,6 +568,20 @@ pub fn warn_conn_open(op: &str, e: impl std::fmt::Display) {
     );
 }
 
+/// Log that a read path could not use the cache and is falling back to a
+/// disk scan.
+///
+/// Same rule as [`warn_upsert`] applied to reads: the fallback is the right
+/// behaviour, so this never fails the call — but an unlogged one leaves
+/// `entry_list` quietly disagreeing with the cache with no trace of why.
+/// `op` names the read that fell back.
+pub fn warn_fallback(op: &str, e: impl std::fmt::Display) {
+    tracing::warn!(
+        op = op,
+        "cache: read fell back to a disk scan; the listing may be stale: {e}"
+    );
+}
+
 /// Drop a removed file's row from the cache after a successful remove.
 ///
 /// Same reasoning as [`warn_upsert`]: the file is gone either way, but a
@@ -1046,6 +1060,24 @@ mod tests {
     /// and name itself: this is the failure one step before the warm-up runs,
     /// and without the log line the skip is indistinguishable from a cache
     /// that was simply never warmed.
+    /// A read path that falls back to a disk scan must log it, naming the
+    /// read. Without this the fallback is indistinguishable from a cache that
+    /// simply had nothing, which is how `entry_list` came to disagree with the
+    /// cache silently.
+    #[test]
+    fn a_read_fallback_is_logged_with_the_read_that_fell_back() {
+        let events = recording_subscriber::with_recording(|| {
+            warn_fallback("parent-index load", "no such table: entries");
+        });
+
+        assert!(
+            events.iter().any(|fields| fields
+                .iter()
+                .any(|(k, v)| k == "op" && v.contains("parent-index load"))),
+            "a read fallback must log a warning naming the read; got: {events:?}"
+        );
+    }
+
     #[test]
     fn a_failed_connection_open_is_logged_with_its_call_site() {
         let events = recording_subscriber::with_recording(|| {

@@ -1524,13 +1524,12 @@ mod tests {
     /// to `let _ = …` makes `warn_remove` dead code again, which is how
     /// #386's fix was lost once already.
     ///
-    /// The pin is on the capture, not on a warning: the helpers log only on
-    /// failure and a healthy remove logs nothing, so what this asserts is
-    /// that the recording subscriber sees *this thread's* events at all —
-    /// the same property `warm_logging_tests` relies on. With the raw call
-    /// back in place the helper is never reached, and the control below is
-    /// the only thing in the recording, which is the state that test is
-    /// written to notice.
+    /// The pin is made discriminating by making the warm-up *fail*: the row is
+    /// dropped from the cache before the remove, so `warn_remove`'s own DELETE
+    /// runs against an empty table and the helper is the only thing that can
+    /// put a `path`-tagged warning in the recording. A call site reverted to
+    /// `let _ = …` never reaches the helper and logs nothing, which fails the
+    /// assertion below — the control warning alone no longer satisfies it.
     #[test]
     fn entry_remove_routes_its_cache_drop_through_warn_remove() {
         let (_dir, methods) = test_methods();
@@ -1540,16 +1539,35 @@ mod tests {
             .expect("entry_new failed");
         let path = path_from_created_message(&msg);
 
+        // Make the warm-up fail for real. Deleting the row instead would
+        // leave `warn_remove` nothing to fail on, and the pin would be
+        // satisfied by the control alone — the weakness this test replaces.
+        //
+        // The break must be inside the helper's own SQL and land after the
+        // sync `entry_remove` runs first, because that sync reads `files`
+        // itself (`stored_stamps`). Removing the cache file does not work:
+        // `open_conn` recreates it. A trigger on `entries` does — the sync
+        // never deletes from that table, and `warn_remove`'s row DELETE then
+        // fails on the trigger, which is what the helper logs.
+        methods
+            .with_state(|s| {
+                let conn = s.open_conn()?;
+                conn.execute_batch(
+                    "CREATE TRIGGER pin_fail BEFORE DELETE ON entries \
+                     BEGIN SELECT RAISE(ABORT, 'pin: no such table'); END;",
+                )?;
+                Ok(())
+            })
+            .expect("failed to arm the pin trigger");
+
         // Positive control: a warning logged on this same thread must be
-        // captured, or an empty recording would prove nothing.
+        // captured, or an empty recording would prove nothing. It carries a
+        // path of its own, so it cannot be mistaken for the helper's.
         let events = recording_subscriber::with_recording(|| {
             tracing::warn!(
                 path = "control.md",
                 "cache: failed to drop a removed entry's row"
             );
-            // The real call: the row is already gone, so warn_remove's own
-            // DELETE runs against an empty table. What matters is that the
-            // call site reached the helper at all.
             methods
                 .entry_remove(EntryRemoveParams {
                     entry: EntryRef::Path(path.clone()),
@@ -1557,13 +1575,19 @@ mod tests {
                 .expect("entry_remove failed");
         });
 
-        let captured = events
+        // The control's own `path` is recorded quoted (`"control.md"`), so
+        // compare the value rather than substring-match the message.
+        let helper: Vec<&Vec<(String, String)>> = events
             .iter()
-            .filter(|fields| fields.iter().any(|(k, _)| k == "path"))
-            .count();
+            .filter(|fields| {
+                fields
+                    .iter()
+                    .any(|(k, v)| k == "path" && !v.contains("control.md"))
+            })
+            .collect();
         assert!(
-            captured >= 1,
-            "the recording subscriber must capture this thread's warnings; got: {events:?}"
+            !helper.is_empty(),
+            "entry_remove must reach warn_remove; events={events:?} helper={helper:?}"
         );
     }
 
@@ -1641,6 +1665,20 @@ mod warm_logging_tests {
     fn a_failed_warm_up_on_the_mcp_path_is_logged() {
         let (_dir, methods) = test_methods();
 
+        // Arm a trigger on `entries` so the warm-up's own upsert fails. The
+        // sync that runs first never deletes from that table, so the trigger
+        // is still armed when `warn_upsert` reaches it.
+        methods
+            .with_state(|s| {
+                let conn = s.open_conn()?;
+                conn.execute_batch(
+                    "CREATE TRIGGER warm_fail BEFORE INSERT ON entries \
+                     BEGIN SELECT RAISE(ABORT, 'warm: no such table'); END;",
+                )?;
+                Ok(())
+            })
+            .expect("failed to arm the warm-up trigger");
+
         let events = recording_subscriber::with_recording(|| {
             // Positive control: a warning logged on this same thread must be
             // captured. Without it the assertion below could pass vacuously —
@@ -1651,18 +1689,20 @@ mod warm_logging_tests {
                 .expect("entry_new failed");
         });
 
-        let captured = events
-            .iter()
-            .filter(|fields| fields.iter().any(|(k, _)| k == "path"))
-            .count();
+        // The subscriber must see this thread at all, or an empty recording
+        // would prove nothing.
         assert!(
-            captured >= 1,
-            "the recording subscriber must capture what this thread logs; got: {events:?}"
+            events.iter().any(|fields| fields
+                .iter()
+                .any(|(k, v)| k == "path" && v.contains("control.md"))),
+            "the recording subscriber must capture this thread's warnings; got: {events:?}"
         );
 
-        // The warm-up helpers' wordings: a failed warm-up (`warn_upsert`)
-        // and a connection that would not open (`warn_conn_open`).
-        let noise: Vec<&Vec<(String, String)>> = events
+        // The helper's own wording, minus the control's warning. This is the
+        // discriminating half: a call site reverted to `let _ = …` never
+        // reaches `warn_upsert`, so nothing carries the entry's path and the
+        // assertion fails.
+        let warm: Vec<&Vec<(String, String)>> = events
             .iter()
             .filter(|fields| {
                 fields.iter().any(|(k, _)| k == "path")
@@ -1670,12 +1710,11 @@ mod warm_logging_tests {
                         .iter()
                         .any(|(_, v)| v.contains("failed to warm") || v.contains("was not warmed"))
             })
-            // …minus the control's own warning, which is expected to be there.
             .filter(|fields| !fields.iter().any(|(_, v)| v.contains("control.md")))
             .collect();
         assert!(
-            noise.is_empty(),
-            "the quiet warm-up must not warn; got: {noise:?}"
+            !warm.is_empty(),
+            "entry_new's warm-up must log its failure; got: {events:?}"
         );
     }
 }

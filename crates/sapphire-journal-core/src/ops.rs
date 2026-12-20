@@ -506,21 +506,28 @@ pub fn fill_ancestor_entries(
     // IDs already present in the filtered set.
     let present: HashSet<GrainId> = filtered.iter().map(|(e, _)| e.frontmatter.id).collect();
 
-    // Load the full entry index for parent lookups (cache already synced by caller).
+    // Load the full entry index for parent lookups (cache already synced by
+    // caller). A cache failure falls back to a disk scan — the fallback is
+    // the right behaviour — but it is logged, so a listing that quietly
+    // disagrees with the cache leaves a trace.
     let all_map: HashMap<GrainId, EntryHeader> = {
-        let all = state
+        let cached = state
             .open_conn()
-            .ok()
-            .and_then(|c| cache::list_entries_from_cache(&c).ok())
-            .unwrap_or_else(|| {
-                state
-                    .journal
-                    .collect_entries()
-                    .unwrap_or_default()
-                    .iter()
-                    .filter_map(|p| read_entry(p).ok().map(entry::header))
-                    .collect()
-            });
+            .map_err(|e| cache::warn_fallback("parent-index load", e))
+            .and_then(|conn| {
+                cache::list_entries_from_cache(&conn)
+                    .map_err(|e| cache::warn_fallback("parent-index load", e))
+            })
+            .ok();
+        let all = cached.unwrap_or_else(|| {
+            state
+                .journal
+                .collect_entries()
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|p| read_entry(p).ok().map(entry::header))
+                .collect()
+        });
         all.into_iter().map(|e| (e.frontmatter.id, e)).collect()
     };
 
@@ -583,20 +590,14 @@ pub fn list_entries(
     match state.open_conn() {
         Ok(conn) => {
             if let Err(e) = cache::sync_cache(&state.journal, &conn) {
-                tracing::warn!(
-                    "cache: failed to sync before listing; falling back to a disk scan: {e}"
-                );
+                cache::warn_fallback("list: sync", e);
             }
             match cache::list_entries_from_cache(&conn) {
                 Ok(entries) => return apply_filter_and_sort(entries, filter),
-                Err(e) => tracing::warn!(
-                    "cache: failed to list entries; falling back to a disk scan: {e}"
-                ),
+                Err(e) => cache::warn_fallback("list: entries", e),
             }
         }
-        Err(e) => tracing::warn!(
-            "cache: failed to open the cache connection for a listing; falling back to a disk scan: {e}"
-        ),
+        Err(e) => cache::warn_fallback("list: open", e),
     }
     // Fallback: read from disk when the cache is unavailable.
     let entries: Vec<EntryHeader> = state
