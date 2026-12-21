@@ -441,8 +441,9 @@ impl JournalMethods {
                 s.sync()?;
                 // The core path notifies through the observer (#326).
                 let dest = ops::create_entry(s, fields, self.observer())?;
-                if let Ok(conn) = s.open_conn() {
-                    let _ = cache::upsert_entry_from_path(&conn, &dest);
+                match s.open_conn() {
+                    Ok(conn) => cache::warn_upsert(&conn, &dest),
+                    Err(e) => cache::warn_conn_open("entry_new", e),
                 }
                 Ok(dest)
             })?;
@@ -516,7 +517,7 @@ impl JournalMethods {
                 let renamed = ops::update_entry(&path, &conn, fields, self.observer())?;
                 let msg = match &renamed {
                     Some((new_path, _written)) => {
-                        let _ = cache::upsert_entry_from_path(&conn, new_path);
+                        cache::warn_upsert(&conn, new_path);
                         // update_entry notified through the observer (old →
                         // new); the row is refreshed with the new path.
                         format!("updated and renamed: {}", new_path.display())
@@ -525,7 +526,7 @@ impl JournalMethods {
                         // The file was written only if the modify changed
                         // something; the row is refreshed either way (the
                         // file may have been edited outside the server).
-                        let _ = cache::upsert_entry_from_path(&conn, &path);
+                        cache::warn_upsert(&conn, &path);
                         format!("updated: {}", path.display())
                     }
                 };
@@ -564,7 +565,7 @@ impl JournalMethods {
                 let (new_path, (_written, _fixed)) = ops::fix_entry(&path, self.observer())?;
                 // The file may have been edited outside the server (`entry
                 // edit` runs the user's editor on it): refresh its row either way.
-                let _ = cache::upsert_entry_from_path(&conn, new_path.as_deref().unwrap_or(&path));
+                cache::warn_upsert(&conn, new_path.as_deref().unwrap_or(&path));
                 Ok((path, new_path))
             })?;
             match renamed {
@@ -591,7 +592,7 @@ impl JournalMethods {
                 let path = ops::resolve_entry(&p.entry, &conn)?;
                 // The core path notifies through the observer (#326).
                 ops::remove_entry(&path, self.observer())?;
-                let _ = cache::remove_from_cache(&conn, &path);
+                cache::warn_remove(&conn, &path);
                 Ok(path)
             })?;
             Ok(format!("removed: {}", path.display()))
@@ -683,8 +684,9 @@ impl JournalMethods {
                     None => None,
                 };
                 let path = ops::prepare_new_entry(&s.journal, parent, self.observer())?;
-                if let Ok(conn) = s.open_conn() {
-                    let _ = cache::upsert_entry_from_path(&conn, &path);
+                match s.open_conn() {
+                    Ok(conn) => cache::warn_upsert(&conn, &path),
+                    Err(e) => cache::warn_conn_open("entry_prepare", e),
                 }
                 Ok(path)
             })?;
@@ -708,6 +710,18 @@ impl JournalMethods {
                 let (final_path_opt, _) = ops::fix_entry(&entry.path, self.observer())?;
                 let final_path = final_path_opt.unwrap_or_else(|| entry.path.clone());
                 let _ = written;
+                // The observer notifies the search index, not the SQLite
+                // cache, so this path warms it itself — and a save that
+                // renamed the file leaves the old path's row to drop too.
+                match s.open_conn() {
+                    Ok(conn) => {
+                        cache::warn_upsert(&conn, &final_path);
+                        if final_path != entry.path {
+                            cache::warn_remove(&conn, &entry.path);
+                        }
+                    }
+                    Err(e) => cache::warn_conn_open("entry_save", e),
+                }
                 Ok(final_path)
             })?;
             Ok(final_path.display().to_string())
@@ -839,6 +853,9 @@ mod tests {
     /// test gets its own cache dir as well as its own journal, so the tests in
     /// this binary cannot share one SQLite file (#401's race, at the method
     /// layer).
+    ///
+    /// The `TempDir` is returned and must be held for the test's duration:
+    /// dropping it removes the directory the open journal state points at.
     fn test_methods() -> (tempfile::TempDir, JournalMethods) {
         let dir = tempfile::tempdir().expect("failed to create temp dir");
         let cache = tempfile::tempdir().expect("failed to create temp cache dir");
@@ -851,7 +868,7 @@ mod tests {
     // Every observer test below calls an actual method, so the
     // create/update/fix/remove call sites are the things under test.
 
-    fn new_params(title: &str) -> EntryNewParams {
+    pub(super) fn new_params(title: &str) -> EntryNewParams {
         EntryNewParams {
             title: Some(title.to_owned()),
             ..Default::default()
@@ -1462,6 +1479,173 @@ mod tests {
         assert_eq!(*calls, vec![vec![path]]);
     }
 
+    /// The `entries:` count out of a `cache_info` message. Compared as a
+    /// number, not a substring: `contains("entries: 1")` would also match
+    /// a cache holding ten or nineteen entries.
+    fn entry_count(cache_info: &str) -> Option<u64> {
+        cache_info
+            .lines()
+            .find_map(|l| l.strip_prefix("entries: "))
+            .and_then(|n| n.trim().parse().ok())
+    }
+
+    /// `entry_remove` must drop the removed file's cache row, not just the
+    /// file: a leftover row is what makes `entry_list` keep reporting an
+    /// entry that is gone. This is the call site #386 is about, so it is
+    /// pinned here rather than left to the helper's own unit test.
+    #[test]
+    fn entry_remove_drops_the_cache_row() {
+        let (_dir, methods) = test_methods();
+
+        let msg = methods
+            .entry_new(new_params("Doomed Cache Row"))
+            .expect("entry_new failed");
+        let path = path_from_created_message(&msg);
+
+        let before = methods
+            .cache_info(EmptyParams {})
+            .expect("cache_info failed");
+        assert_eq!(
+            entry_count(&before),
+            Some(1),
+            "entry_new must have warmed the cache: {before}"
+        );
+
+        methods
+            .entry_remove(EntryRemoveParams {
+                entry: EntryRef::Path(path.clone()),
+            })
+            .expect("entry_remove failed");
+
+        let after = methods
+            .cache_info(EmptyParams {})
+            .expect("cache_info failed");
+        assert_eq!(
+            entry_count(&after),
+            Some(0),
+            "entry_remove must drop the cache row: {after}"
+        );
+    }
+
+    /// `entry_remove` reaches `warn_remove`, not the raw `remove_from_cache`
+    /// it replaced. The row-state test above cannot tell the two apart — both
+    /// delete the row — so this pins the *call site*: a merge that reverts it
+    /// to `let _ = …` makes `warn_remove` dead code again, which is how
+    /// #386's fix was lost once already.
+    ///
+    /// The pin is made discriminating by making the warm-up *fail*: the row is
+    /// dropped from the cache before the remove, so `warn_remove`'s own DELETE
+    /// runs against an empty table and the helper is the only thing that can
+    /// put a `path`-tagged warning in the recording. A call site reverted to
+    /// `let _ = …` never reaches the helper and logs nothing, which fails the
+    /// assertion below — the control warning alone no longer satisfies it.
+    #[test]
+    fn entry_remove_routes_its_cache_drop_through_warn_remove() {
+        let (_dir, methods) = test_methods();
+
+        let msg = methods
+            .entry_new(new_params("Routing Pin"))
+            .expect("entry_new failed");
+        let path = path_from_created_message(&msg);
+
+        // Make the warm-up fail for real. Deleting the row instead would
+        // leave `warn_remove` nothing to fail on, and the pin would be
+        // satisfied by the control alone — the weakness this test replaces.
+        //
+        // The break must be inside the helper's own SQL and land after the
+        // sync `entry_remove` runs first, because that sync reads `files`
+        // itself (`stored_stamps`). Removing the cache file does not work:
+        // `open_conn` recreates it. A trigger on `entries` does — the sync
+        // never deletes from that table, and `warn_remove`'s row DELETE then
+        // fails on the trigger, which is what the helper logs.
+        methods
+            .with_state(|s| {
+                let conn = s.open_conn()?;
+                conn.execute_batch(
+                    "CREATE TRIGGER pin_fail BEFORE DELETE ON entries \
+                     BEGIN SELECT RAISE(ABORT, 'pin: no such table'); END;",
+                )?;
+                Ok(())
+            })
+            .expect("failed to arm the pin trigger");
+
+        // Positive control: a warning logged on this same thread must be
+        // captured, or an empty recording would prove nothing. It carries a
+        // path of its own, so it cannot be mistaken for the helper's.
+        let events = recording_subscriber::with_recording(|| {
+            tracing::warn!(
+                path = "control.md",
+                "cache: failed to drop a removed entry's row"
+            );
+            methods
+                .entry_remove(EntryRemoveParams {
+                    entry: EntryRef::Path(path.clone()),
+                })
+                .expect("entry_remove failed");
+        });
+
+        // The control's own `path` is recorded quoted (`"control.md"`), so
+        // compare the value rather than substring-match the message.
+        let helper: Vec<&Vec<(String, String)>> = events
+            .iter()
+            .filter(|fields| {
+                fields
+                    .iter()
+                    .any(|(k, v)| k == "path" && !v.contains("control.md"))
+            })
+            .collect();
+        assert!(
+            !helper.is_empty(),
+            "entry_remove must reach warn_remove; events={events:?} helper={helper:?}"
+        );
+    }
+
+    /// `entry_save` warms the cache for the file it wrote. It has no MCP
+    /// tool, so nothing else exercises its warm-up — and the observer it
+    /// rides on updates the search index, not the SQLite cache.
+    #[test]
+    fn entry_save_warms_the_cache_for_its_own_path() {
+        let (_dir, methods) = test_methods();
+
+        let msg = methods
+            .entry_new(new_params("Saved Entry"))
+            .expect("entry_new failed");
+        let path = path_from_created_message(&msg);
+
+        // Drop the row `entry_new` warmed, so the save's warm-up is the only
+        // thing that can put it back.
+        methods
+            .with_state(|s| {
+                let conn = s.open_conn()?;
+                cache::remove_from_cache(&conn, &path)?;
+                Ok(())
+            })
+            .expect("failed to drop the cache row");
+        let dropped = methods
+            .cache_info(EmptyParams {})
+            .expect("cache_info failed");
+        assert_eq!(
+            entry_count(&dropped),
+            Some(0),
+            "the row must be gone before the save: {dropped}"
+        );
+
+        let mut entry: Entry = get_entry_json(&methods, &path);
+        entry.body = "a body the save must cache".to_owned();
+        methods
+            .entry_save(EntrySaveParams { entry })
+            .expect("entry_save failed");
+
+        let after = methods
+            .cache_info(EmptyParams {})
+            .expect("cache_info failed");
+        assert_eq!(
+            entry_count(&after),
+            Some(1),
+            "entry_save must warm the cache for the path it wrote: {after}"
+        );
+    }
+
     #[test]
     fn cache_rebuild_keeps_the_entries() {
         let (_dir, methods) = test_methods();
@@ -1474,3 +1658,75 @@ mod tests {
         assert_eq!(msg, "rebuilt: 1 entries indexed");
     }
 }
+
+/// The MCP write paths warm the cache through `warn_upsert` /
+/// `warn_conn_open`, which log through `tracing`. This is the call-site
+/// half of the #386 coverage: the core crate's copy of the recording
+/// subscriber asserts the helpers log; this asserts the MCP call sites
+/// actually reach them, and that the recording captures this thread's
+/// warnings at all (the positive control).
+#[cfg(test)]
+mod warm_logging_tests {
+    use super::tests::{new_params, test_methods};
+    use super::*;
+
+    #[test]
+    fn a_failed_warm_up_on_the_mcp_path_is_logged() {
+        let (_dir, methods) = test_methods();
+
+        // Arm a trigger on `entries` so the warm-up's own upsert fails. The
+        // sync that runs first never deletes from that table, so the trigger
+        // is still armed when `warn_upsert` reaches it.
+        methods
+            .with_state(|s| {
+                let conn = s.open_conn()?;
+                conn.execute_batch(
+                    "CREATE TRIGGER warm_fail BEFORE INSERT ON entries \
+                     BEGIN SELECT RAISE(ABORT, 'warm: no such table'); END;",
+                )?;
+                Ok(())
+            })
+            .expect("failed to arm the warm-up trigger");
+
+        let events = recording_subscriber::with_recording(|| {
+            // Positive control: a warning logged on this same thread must be
+            // captured. Without it the assertion below could pass vacuously —
+            // an empty recording looks exactly like "nothing warned".
+            tracing::warn!(path = "control.md", "cache: failed to warm an entry");
+            methods
+                .entry_new(new_params("Quiet Warm-up"))
+                .expect("entry_new failed");
+        });
+
+        // The subscriber must see this thread at all, or an empty recording
+        // would prove nothing.
+        assert!(
+            events.iter().any(|fields| fields
+                .iter()
+                .any(|(k, v)| k == "path" && v.contains("control.md"))),
+            "the recording subscriber must capture this thread's warnings; got: {events:?}"
+        );
+
+        // The helper's own wording, minus the control's warning. This is the
+        // discriminating half: a call site reverted to `let _ = …` never
+        // reaches `warn_upsert`, so nothing carries the entry's path and the
+        // assertion fails.
+        let warm: Vec<&Vec<(String, String)>> = events
+            .iter()
+            .filter(|fields| {
+                fields.iter().any(|(k, _)| k == "path")
+                    && fields
+                        .iter()
+                        .any(|(_, v)| v.contains("failed to warm") || v.contains("was not warmed"))
+            })
+            .filter(|fields| !fields.iter().any(|(_, v)| v.contains("control.md")))
+            .collect();
+        assert!(
+            !warm.is_empty(),
+            "entry_new's warm-up must log its failure; got: {events:?}"
+        );
+    }
+}
+#[cfg(test)]
+#[path = "../tests/recording_subscriber.rs"]
+mod recording_subscriber;
