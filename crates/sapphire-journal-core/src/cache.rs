@@ -1146,9 +1146,6 @@ mod tests {
     fn sync_cache_skips_non_utf8_and_purges_a_stale_lossy_row() {
         use std::os::unix::ffi::OsStringExt as _;
 
-        // Repoints the process-global context; ops.rs does too.
-        let _ctx = crate::test_ctx_lock::lock();
-
         let tmp = tempfile::tempdir().unwrap();
         // This journal owns its cache dir outright — no process-global
         // context involved, so nothing else in the test binary can see or

@@ -856,7 +856,7 @@ mod tests {
     ///
     /// The `TempDir` is returned and must be held for the test's duration:
     /// dropping it removes the directory the open journal state points at.
-    fn test_methods() -> (tempfile::TempDir, JournalMethods) {
+    pub(super) fn test_methods() -> (tempfile::TempDir, JournalMethods) {
         let dir = tempfile::tempdir().expect("failed to create temp dir");
         let cache = tempfile::tempdir().expect("failed to create temp cache dir");
         let journal = Journal::init_with_cache_dir(dir.path(), cache.path().to_path_buf())
