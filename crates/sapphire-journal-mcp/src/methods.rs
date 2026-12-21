@@ -1647,9 +1647,12 @@ mod tests {
         );
     }
 
+    /// A rebuild must land in the cache directory the live state actually uses,
+    /// not in one resolved from the process global. Asserting only the return
+    /// message would pass even if the rebuild wrote a file nobody reads.
     #[test]
     fn cache_rebuild_keeps_the_entries() {
-        let (_dir, _cache, methods) = test_methods();
+        let (_dir, cache, methods) = test_methods();
         methods
             .entry_new(new_params("Kept"))
             .expect("entry_new failed");
@@ -1657,6 +1660,25 @@ mod tests {
             .cache_rebuild(EmptyParams {})
             .expect("cache_rebuild failed");
         assert_eq!(msg, "rebuilt: 1 entries indexed");
+
+        // The rebuilt file is the one the state now points at, and it holds the
+        // entry that was indexed before the rebuild.
+        let state = methods.lock_state();
+        let expected =
+            sapphire_journal_core::cache::db_path(&state.journal.cache_dir().expect("cache dir"));
+        assert_eq!(
+            state.journal.cache_dir().expect("cache dir"),
+            cache.path(),
+            "the state must still use the cache dir this test created"
+        );
+        assert!(
+            expected.exists(),
+            "the rebuild must write the cache file at {}: it is missing",
+            expected.display()
+        );
+        let info = state.cache_info().expect("cache_info after rebuild failed");
+        assert_eq!(info.db_path, expected);
+        assert_eq!(info.entry_count, 1, "the rebuilt cache lost the entry");
     }
 }
 
