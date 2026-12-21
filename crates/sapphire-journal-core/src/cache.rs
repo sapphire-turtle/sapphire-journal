@@ -851,6 +851,7 @@ mod tests {
 
     use super::*;
     use crate::entry::{Entry, Frontmatter};
+    use crate::test_ctx_lock as ctx_lock;
 
     fn conn_with_schema() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
@@ -1146,8 +1147,9 @@ mod tests {
     fn sync_cache_skips_non_utf8_and_purges_a_stale_lossy_row() {
         use std::os::unix::ffi::OsStringExt as _;
 
-        // Repoints the process-global context; ops.rs does too.
-        let _ctx = crate::test_ctx_lock::lock();
+        // Repoints the process-global context, so it holds the lock that
+        // serialises the other tests that do the same.
+        let _ctx = ctx_lock::lock();
 
         let tmp = tempfile::tempdir().unwrap();
         // The cache lives under the app context; point it at a scratch dir.
