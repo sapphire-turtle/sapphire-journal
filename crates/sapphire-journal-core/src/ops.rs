@@ -506,21 +506,28 @@ pub fn fill_ancestor_entries(
     // IDs already present in the filtered set.
     let present: HashSet<GrainId> = filtered.iter().map(|(e, _)| e.frontmatter.id).collect();
 
-    // Load the full entry index for parent lookups (cache already synced by caller).
+    // Load the full entry index for parent lookups (cache already synced by
+    // caller). A cache failure falls back to a disk scan — the fallback is
+    // the right behaviour — but it is logged, so a listing that quietly
+    // disagrees with the cache leaves a trace.
     let all_map: HashMap<GrainId, EntryHeader> = {
-        let all = state
+        let cached = state
             .open_conn()
-            .ok()
-            .and_then(|c| cache::list_entries_from_cache(&c).ok())
-            .unwrap_or_else(|| {
-                state
-                    .journal
-                    .collect_entries()
-                    .unwrap_or_default()
-                    .iter()
-                    .filter_map(|p| read_entry(p).ok().map(entry::header))
-                    .collect()
-            });
+            .map_err(|e| cache::warn_fallback("parent-index load", e))
+            .and_then(|conn| {
+                cache::list_entries_from_cache(&conn)
+                    .map_err(|e| cache::warn_fallback("parent-index load", e))
+            })
+            .ok();
+        let all = cached.unwrap_or_else(|| {
+            state
+                .journal
+                .collect_entries()
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|p| read_entry(p).ok().map(entry::header))
+                .collect()
+        });
         all.into_iter().map(|e| (e.frontmatter.id, e)).collect()
     };
 
@@ -576,11 +583,21 @@ pub fn list_entries(
             .unwrap_or(crate::labels::STALE_AFTER_DAYS_DEFAULT);
     }
     let filter = &filter;
-    if let Ok(conn) = state.open_conn() {
-        let _ = cache::sync_cache(&state.journal, &conn);
-        if let Ok(entries) = cache::list_entries_from_cache(&conn) {
-            return apply_filter_and_sort(entries, filter);
+    // Same rule as the write paths (see `cache`'s "Keeping the cache honest"):
+    // the disk scan below is the fallback, so a failure here must not fail
+    // the call — but an unlogged one is the silent path that makes
+    // `entry_list` quietly disagree with the cache.
+    match state.open_conn() {
+        Ok(conn) => {
+            if let Err(e) = cache::sync_cache(&state.journal, &conn) {
+                cache::warn_fallback("list: sync", e);
+            }
+            match cache::list_entries_from_cache(&conn) {
+                Ok(entries) => return apply_filter_and_sort(entries, filter),
+                Err(e) => cache::warn_fallback("list: entries", e),
+            }
         }
+        Err(e) => cache::warn_fallback("list: open", e),
     }
     // Fallback: read from disk when the cache is unavailable.
     let entries: Vec<EntryHeader> = state
@@ -590,7 +607,7 @@ pub fn list_entries(
         .filter_map(|p| match read_entry(p) {
             Ok(e) => Some(entry::header(e)),
             Err(e) => {
-                eprintln!("warn: {} — {e}", p.display());
+                tracing::warn!(path = %p.display(), "cache: skipped an unparseable file while scanning the disk: {e}");
                 None
             }
         })
@@ -742,7 +759,7 @@ pub fn create_entry(
             if count > 0 {
                 match dup_policy {
                     DuplicateTitlePolicy::Warn => {
-                        eprintln!("warn: duplicate title detected: `{title}`");
+                        tracing::warn!(title = %title, "cache: duplicate title detected at create time");
                     }
                     DuplicateTitlePolicy::Error => {
                         return Err(Error::DuplicateTitle(title.clone()));
@@ -1734,6 +1751,8 @@ mod tests {
     /// duration — a later call cannot point the context at a dropped dir.
     #[test]
     fn create_keeps_date_and_datetime_shapes() {
+        // Repoints the process-global context; cache.rs does too.
+        let _ctx = crate::test_ctx_lock::lock();
         fn create_with_due(title: &str, due: DateOrTime) -> (String, tempfile::TempDir) {
             let tmp = tempfile::tempdir().unwrap();
             // The cache lives under the app context. `set_cache_dir` is
