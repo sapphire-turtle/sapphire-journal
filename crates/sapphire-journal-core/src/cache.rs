@@ -851,7 +851,6 @@ mod tests {
 
     use super::*;
     use crate::entry::{Entry, Frontmatter};
-    use crate::test_ctx_lock as ctx_lock;
 
     fn conn_with_schema() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
@@ -1148,8 +1147,10 @@ mod tests {
         use std::os::unix::ffi::OsStringExt as _;
 
         // Repoints the process-global context, so it holds the lock that
-        // serialises the other tests that do the same.
-        let _ctx = ctx_lock::lock();
+        // serialises the other tests that do the same. Imported here, not at
+        // the module top: this test is linux-gated, and an unused top-level
+        // import is an error under -D warnings on the other platforms.
+        let _ctx = crate::test_ctx_lock::lock();
 
         let tmp = tempfile::tempdir().unwrap();
         // The cache lives under the app context; point it at a scratch dir.
