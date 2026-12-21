@@ -1750,6 +1750,10 @@ mod tests {
     /// duration — no later call can point the context at a dropped dir.
     #[test]
     fn create_keeps_date_and_datetime_shapes() {
+        // cache.rs's non-UTF-8 test repoints the same process-global context,
+        // and `set_cache_dir` is first-writer-wins: without the lock this
+        // test opens its cache through whichever dir that one won with.
+        let _ctx = crate::test_ctx_lock::lock();
         // One scratch cache dir for the whole test, held for its duration so
         // the process-global context never points at a dropped directory.
         let cache = tempfile::tempdir().unwrap();
