@@ -1744,24 +1744,23 @@ mod tests {
     /// due stays a moment. The YAML writer may quote the value; either way
     /// a date gains no time and a moment keeps its time.
     ///
-    /// Each case gets its own journal. The cache dir lives on the
-    /// process-global context and `AppContext::set_cache_dir` is
-    /// first-writer-wins: the first case's scratch dir is the one every
-    /// later call uses, so the helper holds the tempdir for the test's
-    /// duration — a later call cannot point the context at a dropped dir.
+    /// Each case gets its own journal and its own cache dir, owned by that
+    /// journal outright — no process-global context is involved, so the two
+    /// cases cannot interfere with each other (the race #401 described).
     #[test]
     fn create_keeps_date_and_datetime_shapes() {
-        // Repoints the process-global context; cache.rs does too.
-        let _ctx = crate::test_ctx_lock::lock();
-        fn create_with_due(title: &str, due: DateOrTime) -> (String, tempfile::TempDir) {
+        fn create_with_due(title: &str, due: DateOrTime) -> String {
             let tmp = tempfile::tempdir().unwrap();
-            // The cache lives under the app context. `set_cache_dir` is
-            // first-writer-wins, so the first case's scratch dir is the one
-            // every later call uses; holding the tempdir for the test's
-            // duration keeps the context pointing at a live directory.
+            // This journal owns its cache dir outright.
             let cache = tempfile::tempdir().unwrap();
-            crate::JOURNAL_CTX.set_cache_dir(cache.path().to_path_buf());
-            let journal = crate::journal::Journal::init(tmp.path()).unwrap();
+            let journal = crate::journal::Journal::init_with_cache_dir(
+                tmp.path(),
+                cache.path().to_path_buf(),
+            )
+            .unwrap();
+            // The journal uses the dir it was given, not one re-resolved from
+            // the process-global context: this is what the old shape got wrong.
+            assert_eq!(journal.cache_dir().unwrap(), cache.path());
             let state = JournalState::open(journal).unwrap();
             let path = create_entry(
                 &state,
@@ -1773,8 +1772,11 @@ mod tests {
                 None,
             )
             .unwrap();
-            let text = std::fs::read_to_string(path).unwrap();
-            (text, cache)
+            assert!(
+                crate::cache::db_path(cache.path()).exists(),
+                "the cache must be created in the journal's own cache dir"
+            );
+            std::fs::read_to_string(path).unwrap()
         }
 
         fn due_line(text: &str) -> String {
@@ -1786,14 +1788,13 @@ mod tests {
                 .to_owned()
         }
 
-        // A date: bare, no time. The TempDir rides along in the return so
-        // the scratch cache dir outlives every later call.
-        let (text, _keep) = create_with_due("date due", DateOrTime::Date(day(20)));
+        // A date: bare, no time.
+        let text = create_with_due("date due", DateOrTime::Date(day(20)));
         assert_eq!(due_line(&text), "2026-11-20", "{text}");
 
         // A moment: keeps its time (and the host's offset), not collapsed
         // to the date.
-        let (text, _keep) = create_with_due("moment due", DateOrTime::Time(at(20, 9, 30)));
+        let text = create_with_due("moment due", DateOrTime::Time(at(20, 9, 30)));
         let due = due_line(&text);
         assert!(
             due.starts_with("2026-11-20T09:30"),

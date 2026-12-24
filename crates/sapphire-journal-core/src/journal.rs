@@ -14,15 +14,39 @@ const JOURNAL_DIR_NAME: &str = ".sapphire-journal";
 pub struct Journal {
     /// The directory that directly contains `.sapphire-journal/`.
     pub root: PathBuf,
+    /// The machine-local cache directory for this journal, owned by this
+    /// value rather than resolved from a process-global context. See
+    /// [`Journal::cache_dir`].
+    cache_dir: PathBuf,
 }
 
 impl Journal {
-    /// Create a `Journal` from an explicit root path.
+    /// Create a `Journal` from an explicit root path, resolving its cache
+    /// directory from the platform cache root.
+    ///
+    /// The cache directory is `{cache_dir}/{uuid}/`, where `cache_dir` is the
+    /// app cache root [`crate::JOURNAL_CTX`] resolves and `uuid` is derived
+    /// from the canonicalized `root` — see
+    /// [`cache_dir`](Self::cache_dir).
     ///
     /// Returns `Err(Error::JournalNotFound)` if `root` does not contain a `.sapphire-journal` directory.
     pub fn from_root(root: PathBuf) -> Result<Self> {
+        Self::with_cache_dir(root.clone(), crate::JOURNAL_CTX.cache_dir_for(&root))
+    }
+
+    /// Create a `Journal` from an explicit root path and an explicit cache
+    /// directory, bypassing the platform cache root.
+    ///
+    /// Returns `Err(Error::JournalNotFound)` if `root` does not contain a `.sapphire-journal` directory.
+    ///
+    /// Use this when the cache must live somewhere other than the platform's
+    /// cache directory — a test's scratch dir, or a caller that has already
+    /// resolved the root itself. [`from_root`](Self::from_root) is the same
+    /// call with the cache directory resolved from
+    /// [`crate::JOURNAL_CTX`].
+    pub fn with_cache_dir(root: PathBuf, cache_dir: PathBuf) -> Result<Self> {
         if root.join(JOURNAL_DIR_NAME).is_dir() {
-            Ok(Journal { root })
+            Ok(Journal { root, cache_dir })
         } else {
             Err(Error::JournalNotFound)
         }
@@ -32,8 +56,21 @@ impl Journal {
     /// Turn `root` into a journal: create it if need be, then its
     /// `.sapphire-journal/` with a default `config.toml`.
     ///
+    /// The cache directory is resolved from the platform cache root, exactly
+    /// as in [`from_root`](Self::from_root).
+    ///
     /// Returns `Err(Error::EntryAlreadyExists)` if `root` is a journal already.
     pub fn init(root: &Path) -> Result<Self> {
+        Self::init_with_cache_dir(root, crate::JOURNAL_CTX.cache_dir_for(root))
+    }
+
+    /// Turn `root` into a journal, placing its cache in `cache_dir` instead of
+    /// the platform's cache root. See [`from_root`](Self::from_root) and
+    /// [`with_cache_dir`](Self::with_cache_dir) for the same distinction at
+    /// open time.
+    ///
+    /// Returns `Err(Error::EntryAlreadyExists)` if `root` is a journal already.
+    pub fn init_with_cache_dir(root: &Path, cache_dir: PathBuf) -> Result<Self> {
         std::fs::create_dir_all(root)?;
         let journal_dir = root.join(JOURNAL_DIR_NAME);
         if journal_dir.exists() {
@@ -45,9 +82,7 @@ impl Journal {
         std::fs::write(journal_dir.join("config.toml"), config)?;
         // Ignore the cache directory (SQLite etc.) while keeping config.toml tracked.
         std::fs::write(journal_dir.join(".gitignore"), "cache/\n")?;
-        Ok(Journal {
-            root: root.to_path_buf(),
-        })
+        Journal::with_cache_dir(root.to_path_buf(), cache_dir)
     }
 
     pub fn journal_dir(&self) -> PathBuf {
@@ -170,24 +205,36 @@ impl Journal {
 
     /// Machine-local cache directory for this journal.
     ///
-    /// Resolves to `{cache_dir}/{uuid}/` where `cache_dir` is
-    /// `~/.cache/sapphire-journal` on Linux, `~/Library/Caches/sapphire-journal`
-    /// on macOS, `%LOCALAPPDATA%/sapphire-journal` on Windows, or the
-    /// platform-provided app cache directory on mobile.
-    /// This directory is intentionally outside the journal directory so it is
-    /// never synced by git, Syncthing, or Nextcloud.
+    /// This is the directory the journal was constructed with, and nothing
+    /// else: it is fixed at construction and never re-resolved. Which directory
+    /// that is depends on the constructor —
+    /// [`from_root`](Self::from_root) and [`init`](Self::init) resolve one from
+    /// [`crate::JOURNAL_CTX`], [`with_cache_dir`](Self::with_cache_dir) and
+    /// [`init_with_cache_dir`](Self::init_with_cache_dir) take it as given.
     ///
-    /// The directory name is a UUIDv8 derived from the MD5 hash of the
-    /// journal's canonical absolute path (via
-    /// [`sapphire_workspace::path_uuid`]).  This ensures that two clones or
-    /// mounts of the same journal at different paths on the same machine each
-    /// get independent cache directories, avoiding conflicts.
+    /// For the resolving constructors the directory is `{cache_dir}/{uuid}/`,
+    /// where `cache_dir` is `~/.cache/sapphire-journal` on Linux,
+    /// `~/Library/Caches/sapphire-journal` on macOS, `%LOCALAPPDATA%/sapphire-journal`
+    /// on Windows, or the platform-provided app cache directory on mobile. The
+    /// directory name is a UUIDv8 derived from the MD5 hash of the journal's
+    /// canonical absolute path (via [`sapphire_workspace::path_uuid`]), so two
+    /// clones or mounts of the same journal at different paths on the same
+    /// machine each get independent cache directories, avoiding conflicts.
+    ///
+    /// Either way the directory is intentionally outside the journal directory,
+    /// so it is never synced by git, Syncthing, or Nextcloud.
     ///
     /// Individual cache files within this directory are named with their schema
     /// version (e.g. `cache_v2.db`) so that old data survives schema upgrades
     /// until explicitly removed with `sapphire-journal cache clean`.
+    ///
+    /// The `Result` is vestigial: resolution used to be able to fail (an
+    /// uninitialised [`crate::JOURNAL_CTX`] panicked here), but that moved into
+    /// the constructors, so this is infallible. It stays `Result` because
+    /// [`Journal`] is a public type and the four call sites in `cache.rs`
+    /// already handle it.
     pub fn cache_dir(&self) -> Result<PathBuf> {
-        Ok(crate::JOURNAL_CTX.cache_dir_for(&self.root))
+        Ok(self.cache_dir.clone())
     }
 
     /// Path to the retrieve database (FTS + vector index) for this journal.

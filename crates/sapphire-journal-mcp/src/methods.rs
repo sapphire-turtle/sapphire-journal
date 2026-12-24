@@ -628,7 +628,11 @@ impl JournalMethods {
     pub fn cache_rebuild(&self, _: EmptyParams) -> Result<String, String> {
         (|| -> anyhow::Result<String> {
             let mut guard = self.lock_state();
-            let journal = Journal::from_root(guard.journal.root.clone())?;
+            // Rebuild the cache file the live state actually uses. Resolving
+            // from `JOURNAL_CTX` here would rebuild a different file the moment
+            // the state was opened with an explicit cache dir (#407).
+            let journal =
+                Journal::with_cache_dir(guard.journal.root.clone(), guard.journal.cache_dir()?)?;
             let state = JournalState::rebuild(journal)?;
             state.sync()?;
             let info = state.cache_info()?;
@@ -845,15 +849,21 @@ mod tests {
     use sapphire_journal_api::{Entry, EntryRef, EntrySaveParams, time};
     use sapphire_journal_core::journal::entry_filename;
 
-    /// A throwaway journal under a fresh `TempDir`, and methods over it. Hold
-    /// onto the `TempDir` for the test's duration: dropping it removes the
-    /// directory the open journal state points at.
-    pub(super) fn test_methods() -> (tempfile::TempDir, JournalMethods) {
-        sapphire_journal_core::init_app_context(sapphire_journal_core::AppKind::Cli);
+    /// A throwaway journal under a fresh `TempDir`, and methods over it. Each
+    /// test gets its own cache dir as well as its own journal, so the tests in
+    /// this binary cannot share one SQLite file (#401's race, at the method
+    /// layer).
+    ///
+    /// Both `TempDir`s are returned and must be held for the test's duration:
+    /// dropping either removes a directory the open journal state points at —
+    /// the journal dir, or the cache dir whose SQLite the state keeps open.
+    pub(super) fn test_methods() -> (tempfile::TempDir, tempfile::TempDir, JournalMethods) {
         let dir = tempfile::tempdir().expect("failed to create temp dir");
-        let journal = Journal::init(dir.path()).expect("failed to init test journal");
+        let cache = tempfile::tempdir().expect("failed to create temp cache dir");
+        let journal = Journal::init_with_cache_dir(dir.path(), cache.path().to_path_buf())
+            .expect("failed to init test journal");
         let state = JournalState::open(journal).expect("failed to open test journal");
-        (dir, JournalMethods::new(state))
+        (dir, cache, JournalMethods::new(state))
     }
 
     // Every observer test below calls an actual method, so the
@@ -914,7 +924,7 @@ mod tests {
     /// error rather than a silently dropped field.
     #[test]
     fn entry_new_parses_date_shapes_and_rejects_a_malformed_one() {
-        let (_dir, methods) = test_methods();
+        let (_dir, _cache, methods) = test_methods();
 
         let created = methods
             .entry_new(EntryNewParams {
@@ -956,7 +966,7 @@ mod tests {
     /// one outside does not, and a closed task still matches.
     #[test]
     fn entry_list_task_due_matches_through_the_mcp_parameters() {
-        let (_dir, methods) = test_methods();
+        let (_dir, _cache, methods) = test_methods();
 
         let inside = methods
             .entry_new(EntryNewParams {
@@ -1023,7 +1033,7 @@ mod tests {
     /// on anything actually wrong, for the rest of the process's life.
     #[test]
     fn a_poisoned_journal_lock_does_not_end_the_server() {
-        let (_dir, methods) = test_methods();
+        let (_dir, _cache, methods) = test_methods();
         let state = methods.shared_state();
 
         let poisoner = Arc::clone(&state);
@@ -1049,7 +1059,7 @@ mod tests {
     /// one modify cover the path.
     #[test]
     fn entry_new_and_modify_keep_date_and_datetime_shapes() {
-        let (_dir, methods) = test_methods();
+        let (_dir, _cache, methods) = test_methods();
 
         let msg = methods
             .entry_new(EntryNewParams {
@@ -1148,7 +1158,7 @@ mod tests {
     /// nothing and the call is the empty update the gate refuses.
     #[test]
     fn an_empty_tags_string_clears_but_empty_date_fields_name_nothing() {
-        let (_dir, methods) = test_methods();
+        let (_dir, _cache, methods) = test_methods();
         let msg = methods
             .entry_new(EntryNewParams {
                 tags: Some("work,project".into()),
@@ -1248,7 +1258,7 @@ mod tests {
 
     #[test]
     fn entry_new_notifies_the_created_path_once() {
-        let (_dir, methods) = test_methods();
+        let (_dir, _cache, methods) = test_methods();
         let (obs, observed) = observer();
         let methods = methods.with_write_observer(obs);
 
@@ -1263,7 +1273,7 @@ mod tests {
 
     #[test]
     fn entry_modify_rename_notifies_old_and_new_path_in_one_call() {
-        let (_dir, methods) = test_methods();
+        let (_dir, _cache, methods) = test_methods();
         let (obs, observed) = observer();
         let methods = methods.with_write_observer(obs);
 
@@ -1312,7 +1322,7 @@ mod tests {
 
     #[test]
     fn entry_fix_rename_notifies_old_and_new_path_in_one_call() {
-        let (_dir, methods) = test_methods();
+        let (_dir, _cache, methods) = test_methods();
         let (obs, observed) = observer();
         let methods = methods.with_write_observer(obs);
 
@@ -1352,7 +1362,7 @@ mod tests {
 
     #[test]
     fn entry_modify_without_rename_notifies_a_single_path() {
-        let (_dir, methods) = test_methods();
+        let (_dir, _cache, methods) = test_methods();
         let (obs, observed) = observer();
         let methods = methods.with_write_observer(obs);
 
@@ -1390,7 +1400,7 @@ mod tests {
     /// sent (#326).
     #[test]
     fn entry_save_of_an_unchanged_entry_does_not_notify() {
-        let (_dir, methods) = test_methods();
+        let (_dir, _cache, methods) = test_methods();
         let (obs, observed) = observer();
         let methods = methods.with_write_observer(obs);
 
@@ -1417,7 +1427,7 @@ mod tests {
     /// once, through the observer riding the fix itself.
     #[test]
     fn entry_save_of_a_changed_entry_notifies_once() {
-        let (_dir, methods) = test_methods();
+        let (_dir, _cache, methods) = test_methods();
         let (obs, observed) = observer();
         let methods = methods.with_write_observer(obs);
 
@@ -1450,7 +1460,7 @@ mod tests {
 
     #[test]
     fn entry_remove_notifies_the_removed_path() {
-        let (_dir, methods) = test_methods();
+        let (_dir, _cache, methods) = test_methods();
         let (obs, observed) = observer();
         let methods = methods.with_write_observer(obs);
 
@@ -1486,7 +1496,7 @@ mod tests {
     /// pinned here rather than left to the helper's own unit test.
     #[test]
     fn entry_remove_drops_the_cache_row() {
-        let (_dir, methods) = test_methods();
+        let (_dir, _cache, methods) = test_methods();
 
         let msg = methods
             .entry_new(new_params("Doomed Cache Row"))
@@ -1532,7 +1542,7 @@ mod tests {
     /// assertion below — the control warning alone no longer satisfies it.
     #[test]
     fn entry_remove_routes_its_cache_drop_through_warn_remove() {
-        let (_dir, methods) = test_methods();
+        let (_dir, _cache, methods) = test_methods();
 
         let msg = methods
             .entry_new(new_params("Routing Pin"))
@@ -1596,7 +1606,7 @@ mod tests {
     /// rides on updates the search index, not the SQLite cache.
     #[test]
     fn entry_save_warms_the_cache_for_its_own_path() {
-        let (_dir, methods) = test_methods();
+        let (_dir, _cache, methods) = test_methods();
 
         let msg = methods
             .entry_new(new_params("Saved Entry"))
@@ -1637,9 +1647,12 @@ mod tests {
         );
     }
 
+    /// A rebuild must land in the cache directory the live state actually uses,
+    /// not in one resolved from the process global. Asserting only the return
+    /// message would pass even if the rebuild wrote a file nobody reads.
     #[test]
     fn cache_rebuild_keeps_the_entries() {
-        let (_dir, methods) = test_methods();
+        let (_dir, cache, methods) = test_methods();
         methods
             .entry_new(new_params("Kept"))
             .expect("entry_new failed");
@@ -1647,6 +1660,25 @@ mod tests {
             .cache_rebuild(EmptyParams {})
             .expect("cache_rebuild failed");
         assert_eq!(msg, "rebuilt: 1 entries indexed");
+
+        // The rebuilt file is the one the state now points at, and it holds the
+        // entry that was indexed before the rebuild.
+        let state = methods.lock_state();
+        let expected =
+            sapphire_journal_core::cache::db_path(&state.journal.cache_dir().expect("cache dir"));
+        assert_eq!(
+            state.journal.cache_dir().expect("cache dir"),
+            cache.path(),
+            "the state must still use the cache dir this test created"
+        );
+        assert!(
+            expected.exists(),
+            "the rebuild must write the cache file at {}: it is missing",
+            expected.display()
+        );
+        let info = state.cache_info().expect("cache_info after rebuild failed");
+        assert_eq!(info.db_path, expected);
+        assert_eq!(info.entry_count, 1, "the rebuilt cache lost the entry");
     }
 }
 
@@ -1663,7 +1695,7 @@ mod warm_logging_tests {
 
     #[test]
     fn a_failed_warm_up_on_the_mcp_path_is_logged() {
-        let (_dir, methods) = test_methods();
+        let (_dir, _cache, methods) = test_methods();
 
         // Arm a trigger on `entries` so the warm-up's own upsert fails. The
         // sync that runs first never deletes from that table, so the trigger

@@ -1146,14 +1146,17 @@ mod tests {
     fn sync_cache_skips_non_utf8_and_purges_a_stale_lossy_row() {
         use std::os::unix::ffi::OsStringExt as _;
 
-        // Repoints the process-global context; ops.rs does too.
-        let _ctx = crate::test_ctx_lock::lock();
-
         let tmp = tempfile::tempdir().unwrap();
-        // The cache lives under the app context; point it at a scratch dir.
+        // This journal owns its cache dir outright — no process-global
+        // context involved, so nothing else in the test binary can see or
+        // clobber it (the race #401 described).
         let cache = tempfile::tempdir().unwrap();
-        crate::JOURNAL_CTX.set_cache_dir(cache.path().to_path_buf());
-        let journal = crate::journal::Journal::init(tmp.path()).unwrap();
+        let journal =
+            crate::journal::Journal::init_with_cache_dir(tmp.path(), cache.path().to_path_buf())
+                .unwrap();
+        // The journal uses the dir it was given, not one re-resolved from the
+        // process-global context: this is what the old shape got wrong.
+        assert_eq!(journal.cache_dir().unwrap(), cache.path());
         let conn = open_cache(&journal).unwrap();
 
         let bad_name = std::ffi::OsString::from_vec(vec![b'b', b'a', b'd', 0xFF, b'.', b'm', b'd']);
@@ -1183,6 +1186,11 @@ mod tests {
         .unwrap();
 
         sync_cache(&journal, &conn).unwrap();
+
+        assert!(
+            db_path(cache.path()).exists(),
+            "the cache must live in the journal's own cache dir"
+        );
 
         let n: i64 = conn
             .query_row("SELECT COUNT(*) FROM entries", [], |r| r.get(0))

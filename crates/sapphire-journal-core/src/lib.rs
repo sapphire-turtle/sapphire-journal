@@ -31,8 +31,6 @@ pub mod parser;
 pub mod period;
 mod sql_id;
 pub mod state;
-#[cfg(test)]
-mod test_ctx_lock;
 #[cfg(feature = "text-input")]
 pub mod text_input;
 pub mod user_config;
@@ -43,9 +41,15 @@ pub use sapphire_workspace::AppKind;
 /// Shared application context for sapphire-journal.
 ///
 /// Provides the app name (`"sapphire-journal"`) plus the cache, data and
-/// config directories used by every [`Journal`](journal::Journal) instance.
+/// config directories. A [`Journal`](journal::Journal) built with
+/// [`from_root`](journal::Journal::from_root) or
+/// [`init`](journal::Journal::init) resolves its cache directory from here; one
+/// built with [`with_cache_dir`](journal::Journal::with_cache_dir) or
+/// [`init_with_cache_dir`](journal::Journal::init_with_cache_dir) does not.
+///
 /// Call [`init_app_context`] once at the top of `main`; forgetting it makes the
-/// first call to [`Journal::cache_dir`](journal::Journal::cache_dir) panic.
+/// resolving constructors panic, inside
+/// [`AppContext::cache_dir`](sapphire_workspace::AppContext::cache_dir).
 pub static JOURNAL_CTX: sapphire_workspace::AppContext =
     sapphire_workspace::AppContext::new("sapphire-journal");
 
