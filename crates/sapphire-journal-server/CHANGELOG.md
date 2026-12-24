@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.1](https://github.com/sapphire-turtle/sapphire-journal/compare/sapphire-journal-server-v0.20.0...sapphire-journal-server-v0.20.1) - 2026-12-24
+
+### Other
+
+- updated the following local packages: sapphire-journal-core, sapphire-journal-mcp
+
 ## [0.19.0](https://github.com/sapphire-turtle/sapphire-journal/compare/sapphire-journal-server-v0.18.1...sapphire-journal-server-v0.19.0) - 2026-12-06
 
 ### Added
