@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.2](https://github.com/sapphire-turtle/sapphire-journal/compare/sapphire-journal-mcp-v0.7.1...sapphire-journal-mcp-v0.7.2) - 2026-12-24
+
+### Fixed
+
+- *(cache)* restore the entry_remove and entry_save cache upkeep lost in the main merge
+- *(cache)* the read path logs its fallbacks too; the negative test gets a control
+- *(cache)* greppable call-site labels in warn_conn_open; cargo fmt
+- *(cache)* per-test recording subscriber, log connection-open failures
+- *(cache)* warm-up failures are logged, not swallowed
+
+### Other
+
+- *(mcp)* cache_rebuild must land in the cache dir the state uses
+- *(mcp)* hold the cache TempDir for the test's duration too
+- *(core)* drop the ctx lock #387 added for the two racing tests
+- Merge origin/main into pr407
+- *(core)* address the #407 review gate
+- *(journal)* make the warm-up pins fail on regression
+- Merge remote-tracking branch 'origin/main' into pr387-rebase
+- *(cache)* pin entry_remove's warn_remove call site; exact cache counts
+- origin/main; tracing-subscriber to dev-dependencies; eprintln! -> tracing::warn!
+- resolve methods.rs against main's observer threading ([#326](https://github.com/sapphire-turtle/sapphire-journal/pull/326)), keep warn-on-failure warming
+- *(cache)* hoist the recording subscriber into a shared test target
+
 ## [0.7.1](https://github.com/sapphire-turtle/sapphire-journal/compare/sapphire-journal-mcp-v0.7.0...sapphire-journal-mcp-v0.7.1) - 2026-12-17
 
 ### Added

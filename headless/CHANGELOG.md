@@ -4,6 +4,12 @@ All notable changes to `sapphire-journal` and `sapphire-journal-core` are docume
 
 ## [Unreleased]
 
+## [0.20.1](https://github.com/sapphire-turtle/sapphire-journal/compare/v0.20.0...v0.20.1) - 2026-12-24
+
+### Other
+
+- updated the following local packages: sapphire-journal-cli
+
 ## [0.20.0](https://github.com/sapphire-turtle/sapphire-journal/compare/v0.19.0...v0.20.0) - 2026-12-17
 
 ### Other
