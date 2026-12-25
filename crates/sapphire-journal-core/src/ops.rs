@@ -1750,17 +1750,11 @@ mod tests {
     #[test]
     fn create_keeps_date_and_datetime_shapes() {
         fn create_with_due(title: &str, due: DateOrTime) -> String {
-            let tmp = tempfile::tempdir().unwrap();
-            // This journal owns its cache dir outright.
-            let cache = tempfile::tempdir().unwrap();
-            let journal = crate::journal::Journal::init_with_cache_dir(
-                tmp.path(),
-                cache.path().to_path_buf(),
-            )
-            .unwrap();
-            // The journal uses the dir it was given, not one re-resolved from
-            // the process-global context: this is what the old shape got wrong.
-            assert_eq!(journal.cache_dir().unwrap(), cache.path());
+            // The journal owns its root and its cache dir outright, both under
+            // the shared per-binary cache root — no process-global context is
+            // involved, so no other test can clobber them (#401).
+            let (journal, _root, cache) =
+                crate::test_fixture::scratch_journal("create-keeps-due-shapes");
             let state = JournalState::open(journal).unwrap();
             let path = create_entry(
                 &state,

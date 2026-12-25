@@ -1146,17 +1146,10 @@ mod tests {
     fn sync_cache_skips_non_utf8_and_purges_a_stale_lossy_row() {
         use std::os::unix::ffi::OsStringExt as _;
 
-        let tmp = tempfile::tempdir().unwrap();
-        // This journal owns its cache dir outright — no process-global
-        // context involved, so nothing else in the test binary can see or
-        // clobber it (the race #401 described).
-        let cache = tempfile::tempdir().unwrap();
-        let journal =
-            crate::journal::Journal::init_with_cache_dir(tmp.path(), cache.path().to_path_buf())
-                .unwrap();
-        // The journal uses the dir it was given, not one re-resolved from the
-        // process-global context: this is what the old shape got wrong.
-        assert_eq!(journal.cache_dir().unwrap(), cache.path());
+        // The journal and its cache dir are this test's own, under the shared
+        // per-binary cache root — no process-global context involved, so
+        // nothing else in the binary can see or clobber them (#401).
+        let (journal, tmp, cache) = crate::test_fixture::scratch_journal("non-utf8-sync");
         let conn = open_cache(&journal).unwrap();
 
         let bad_name = std::ffi::OsString::from_vec(vec![b'b', b'a', b'd', 0xFF, b'.', b'm', b'd']);
