@@ -1110,10 +1110,21 @@ fn sync_timestamp_differs(a: &Option<Timestamp>, b: &Option<Timestamp>) -> bool 
 
 /// Resolve an optional [`EntryRef`] to the corresponding `GrainId` by looking
 /// up the entry in the cache.  Returns `Ok(None)` when `parent` is `None`.
+///
+/// Every arm validates that the entry it names actually exists, so a parent
+/// that does not resolve is an error rather than a silently dangling
+/// `parent_id`. The [`EntryRef::Id`] arm used to pass its id straight through,
+/// which meant `--parent @<id>` accepted a typo'd or deleted id that
+/// `--parent "<title>"` would have rejected.
 pub fn resolve_parent_id(conn: &Connection, parent: Option<&EntryRef>) -> Result<Option<GrainId>> {
     match parent {
         None => Ok(None),
-        Some(EntryRef::Id(id)) => Ok(Some(*id)),
+        Some(EntryRef::Id(id)) => {
+            // `find_entry_by_id` already maps a missing cache row to
+            // `EntryNotFound`, and drops the row when its file is gone.
+            cache::find_entry_by_id(conn, *id)?;
+            Ok(Some(*id))
+        }
         Some(EntryRef::Path(path)) => Ok(Some(read_entry(path)?.frontmatter.id)),
         Some(EntryRef::Title(title)) => Ok(Some(
             cache::find_entry_by_title(conn, title)?.frontmatter.id,
@@ -2260,5 +2271,60 @@ mod tests {
             "the file must keep its old formatting: {after_text}"
         );
         assert_eq!(entry_updated_at(&path), before);
+    }
+
+    /// `resolve_parent_id` must reject an id that names no entry, exactly as
+    /// it already rejects an unknown title or path. Before the fix the
+    /// `EntryRef::Id` arm passed its id straight through, so `--parent @<id>`
+    /// wrote a `parent_id` no entry ever had.
+    #[test]
+    fn resolve_parent_id_rejects_an_id_that_names_no_entry() {
+        let conn = parent_test_conn();
+        let ghost = GrainId::now_unix();
+
+        let err = resolve_parent_id(&conn, Some(&EntryRef::Id(ghost))).unwrap_err();
+        assert!(
+            matches!(err, Error::EntryNotFound(ref id) if *id == ghost.to_string()),
+            "a missing id must be reported as EntryNotFound, got {err:?}"
+        );
+    }
+
+    /// The valid case still resolves, so the check above is not simply
+    /// "always error".
+    #[test]
+    fn resolve_parent_id_accepts_an_id_that_names_an_entry() {
+        let conn = parent_test_conn();
+        let id = GrainId::now_unix();
+        let path = std::env::temp_dir().join(format!("{}-parent.md", id));
+        let now = jiff::Timestamp::now();
+        let entry = crate::entry::Entry {
+            path: path.clone(),
+            frontmatter: crate::entry::Frontmatter {
+                id,
+                parent_id: None,
+                title: "p".into(),
+                slug: String::new(),
+                created_at: now,
+                updated_at: now,
+                tags: Vec::new(),
+                task: None,
+                event: None,
+                hidden: None,
+                extra: indexmap::IndexMap::new(),
+            },
+            body: "body".into(),
+        };
+        std::fs::write(&path, crate::parser::render_entry(&entry)).unwrap();
+        cache::upsert_entry_from_path(&conn, &path).unwrap();
+
+        assert_eq!(
+            resolve_parent_id(&conn, Some(&EntryRef::Id(id))).unwrap(),
+            Some(id)
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    fn parent_test_conn() -> rusqlite::Connection {
+        cache::test_conn()
     }
 }
