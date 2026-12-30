@@ -345,6 +345,15 @@ pub fn sync_cache(journal: &Journal, conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// An in-memory connection holding just the schema, for tests in other
+/// modules that need a real cache without a `Journal` or a real cache dir.
+#[cfg(test)]
+pub(crate) fn test_conn() -> Connection {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    conn
+}
+
 /// Look up an entry by its [`GrainId`].
 pub fn find_entry_by_id(conn: &Connection, id: GrainId) -> Result<crate::entry::Entry> {
     match fetch_full_entry(conn, id) {
