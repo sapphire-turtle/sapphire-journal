@@ -410,6 +410,30 @@ pub fn new_entry_path(title: &str) -> (PathBuf, GrainId) {
 mod tests {
     use super::*;
 
+    /// The cache directory a journal takes is the one it was given, and it is
+    /// never re-resolved from the process-global context afterwards (#401).
+    ///
+    /// This is the invariant the whole `test_fixture` module exists to protect:
+    /// a journal whose cache dir is re-resolved at open time would point at
+    /// whatever directory the first test in the binary happened to install, and
+    /// follow it when that test's `TempDir` went away.
+    #[test]
+    fn the_cache_dir_is_the_one_the_caller_gave() {
+        let (journal, _root, cache) = crate::test_fixture::scratch_journal("cache-dir-fixed");
+        assert_eq!(
+            journal.cache_dir().unwrap(),
+            cache.path(),
+            "an explicit cache dir must survive to open time"
+        );
+        // Opening the cache creates the database in that directory and nowhere
+        // else: a re-resolved dir would leave this one empty.
+        let conn = crate::cache::open_cache(&journal).unwrap();
+        let db = crate::cache::db_path(cache.path());
+        assert!(db.exists(), "the cache file must be at {}", db.display());
+        let info = crate::cache::cache_info(&journal, &conn).unwrap();
+        assert_eq!(info.db_path, db);
+    }
+
     #[test]
     fn slugify_basic() {
         assert_eq!(slugify("My Example Entry"), "my_example_entry");
