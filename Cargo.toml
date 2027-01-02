@@ -32,10 +32,16 @@ schemars = "1.0"
 # subcommand and `/mcp` over HTTP. `redb-store` must be named: with default
 # features off the framework's persistent store silently falls back to
 # in-memory otherwise.
-sapphire-framework = { version = "0.30.0", default-features = false }
-sapphire-workspace = { package = "sapphire-framework-workspace", version = "0.30.0", default-features = false }
-sapphire-track = { package = "sapphire-framework-track", version = "0.30.0" }
-sapphire-frontmatter = { package = "sapphire-framework-frontmatter", version = "0.30.0" }
+#
+# All four sapphire-framework crates below must stay on the same version: the
+# facade re-exports the others' types, so a second, older copy in the graph
+# gives two distinct `AppContext` types and every call that takes one fails
+# with E0308 ("multiple different versions of crate
+# sapphire_framework_workspace in the dependency graph").
+sapphire-framework = { version = "0.32.0", default-features = false }
+sapphire-workspace = { package = "sapphire-framework-workspace", version = "0.32.0", default-features = false }
+sapphire-track = { package = "sapphire-framework-track", version = "0.32.0" }
+sapphire-frontmatter = { package = "sapphire-framework-frontmatter", version = "0.32.0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

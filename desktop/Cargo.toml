@@ -42,14 +42,15 @@ sapphire-journal-mcp  = { path = "../crates/sapphire-journal-mcp", version = "0.
 sapphire-framework = { workspace = true, features = ["eframe", "ipc", "server"] }
 # The window's icon and app-menu entry (`LauncherSpec`'s icon), and whether this runs in a
 # package; the framework's version of it.
-corundum-framework-platform = "0.13.0"
+corundum-framework-platform = "0.13.3"
 # The period picker (alumina-datetime) and the body's Markdown editor (alumina-markdown, with
 # its toolbar), in corundum's look; the version sapphire-framework uses.
-corundum-framework-gui = { version = "0.13.0", default-features = false, features = ["datetime", "markdown-editor"] }
-# The version corundum-framework-gui and sapphire-framework-gui build on, and the
-# one `setup.cc.egui_ctx` is: `install_image_loaders` takes an `egui::Context`, and
-# a second egui in the graph would make that a type error rather than a warning.
-egui_extras = { version = "0.37", features = ["svg"] }
+corundum-framework-gui = { version = "0.13.3", default-features = false, features = ["datetime", "markdown-editor"] }
+# The version corundum-framework-gui 0.13.3 and sapphire-framework-gui 0.32.0 build
+# on, and the one `setup.cc.egui_ctx` is: `install_image_loaders` takes an
+# `egui::Context`, and a second egui in the graph would make that a type error
+# rather than a warning. Both moved 0.37 -> 0.38 with the framework's 0.32.0.
+egui_extras = { version = "0.38", features = ["svg"] }
 grain-id = { version = "0.17" }
 serde = { workspace = true }
 toml = { workspace = true }
@@ -61,7 +62,7 @@ tracing = { workspace = true }
 
 [build-dependencies]
 # The app icon in the Windows executable (`build.rs`).
-corundum-framework-build = "0.13.0"
+corundum-framework-build = "0.13.3"
 
 # The package (sapphire-turtle/.github's release-packager.yml, corundum-framework#103): the
 # window's binary, built with the `package` feature; the release workflow adds the Windows
