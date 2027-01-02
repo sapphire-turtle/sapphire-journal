@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.1](https://github.com/sapphire-turtle/sapphire-journal/compare/v0.20.0...v0.20.1) - 2027-01-02
+
+### Other
+
+- *(deps)* sapphire-framework 0.32.0, corundum 0.13.3, egui 0.38
+
 ## [0.20.0](https://github.com/sapphire-turtle/sapphire-journal/compare/v0.19.0...v0.20.0) - 2026-12-17
 
 ### Fixed
