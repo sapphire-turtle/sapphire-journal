@@ -36,6 +36,7 @@ ignore = [
     { id = "RUSTSEC-2026-0370", reason = "zvariant is unmaintained as a standalone crate (merged into zbus 6). Reached via eframe > egui-winit > accesskit_winit > accesskit_unix (Linux screen reader support), whose latest release still pins zbus ^5.19 and atspi ^0.29. Drop when accesskit_unix moves to zbus 6." },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names is unmaintained as a standalone crate (merged into zbus 6). Same path and reason as RUSTSEC-2026-0370." },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive is unmaintained as a standalone crate (merged into zbus 6). Same path and reason as RUSTSEC-2026-0370." },
+    { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained (author archived dtolnay/paste) and arrives only transitively, via candle-core > gemm > sapphire-framework-embed. No advisory fires at the default `unmaintained = \"workspace\"` scope because no workspace member depends on it directly; this entry is documentation, and is what a `unmaintained = \"all\"` re-survey needs. Drop when candle drops gemm." },
 ]
 
 [licenses]
